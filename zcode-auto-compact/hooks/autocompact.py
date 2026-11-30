@@ -2,11 +2,14 @@
 # -*- coding: utf-8 -*-
 """zcode-auto-compact：让 ZCode 自带的自动压缩按设定的百分比触发。
 
-原理：ZCode 引擎（resources/glm/zcode.cjs）里的 getAutoCompactThreshold 决定「用量达到
-多少时自动压缩上下文」。本工具只改这一个函数：阈值取
+原理：ZCode 引擎（resources/glm/zcode.cjs）里有两处决定「什么时候自动压缩」：
+  getAutoCompactThreshold   用量达到多少才压（软阈值）
+  autoCompactIfNeeded       每个模型步开始时做判定（这里加时机 gate）
+本工具改这两处：软阈值取
     min(原生阈值, 模型上下文窗口 × autoCompactPercent / 100)
-并在每次调用时读取用户设置（读不到就用打补丁时写入的数值）。引擎其它字节不动，
-可按原文精确还原。
+时机上，每轮开始时用软阈值；任务中间要涨到 hardCompactPercent 才压，避免在
+agent 连续调工具的中途突兀地打断。两处都在每次调用时读取用户设置（读不到就用
+补丁里的默认值）。引擎其它字节不动，可按原文精确还原。
 
 用法：
     autocompact.py patch                  SessionStart：确保引擎补丁在位（ZCode 升级后自动重打）
@@ -16,8 +19,8 @@
     autocompact.py restore-engine         把引擎函数还原为原文，并停止自动打补丁
 
 原则：
-- 除 getAutoCompactThreshold 这一个函数外不改引擎任何内容；补丁内的文件读写全部
-  包在 try/catch 里，最坏情况是回到打补丁时写入的数值。
+- 除 getAutoCompactThreshold 和 autoCompactIfNeeded 这两处外不改引擎任何内容；
+  补丁内的文件读写全部包在 try/catch 里，最坏情况是回到补丁里的默认值。
 - hook 模式任何异常都静默吞掉并以 0 退出，诊断一律走 stderr。
 - 唯一会改动宿主状态的另一处是 self-update，只走宿主自带的
   `zcode plugins marketplace update` / `zcode plugins update` 官方命令。
@@ -50,7 +53,9 @@ PLUGINS_DIR = HOME / ".zcode" / "cli" / "plugins"
 ZCODE_CJS = Path("resources") / "glm" / "zcode.cjs"
 
 DEFAULTS = {
-    "autoCompactPercent": 35,         # 用量达到模型上下文窗口的该百分比时自动压缩
+    "autoCompactPercent": 30,         # 软阈值：每轮开始时，用量达到窗口的该百分比就先压缩
+    "hardCompactPercent": 40,         # 硬阈值：任务中途涨到该百分比才压（不低于软阈值）
+    "compactTiming": "turn",          # turn=轮次开始用软阈值、任务中用硬阈值；step=每步都用软阈值（旧行为）
     "patchEnabled": True,             # False：不打补丁（「还原引擎」会置为 False）
     "asarInject": True,               # False：不往 app.asar 注入弹窗滑块（「还原 asar」会置为 False）
     "autoUpdate": True,               # 新会话启动时自动检查并安装插件更新
@@ -65,6 +70,8 @@ HB_REL = ".zcode/zcode-auto-compact/engine-heartbeat.json"   # 补丁首次运�
 # config 模式可修改的键：(参数名, 配置键, 类型)
 CONFIG_OPTS = {
     "--percent": ("autoCompactPercent", int),
+    "--hard": ("hardCompactPercent", int),
+    "--timing": ("compactTiming", str),
     "--patch": ("patchEnabled", bool),
     "--interval": ("autoUpdateIntervalMinutes", int),
     "--auto-update": ("autoUpdate", bool),
@@ -132,6 +139,11 @@ def sanitize(cfg):
     out = dict(cfg)
     out["autoCompactPercent"] = _num(cfg.get("autoCompactPercent"), PCT_MIN, PCT_MAX,
                                      DEFAULTS["autoCompactPercent"])
+    out["hardCompactPercent"] = _num(cfg.get("hardCompactPercent"), PCT_MIN, PCT_MAX,
+                                     DEFAULTS["hardCompactPercent"])
+    if out["hardCompactPercent"] < out["autoCompactPercent"]:   # 硬阈值不能低于软阈值
+        out["hardCompactPercent"] = out["autoCompactPercent"]
+    out["compactTiming"] = cfg.get("compactTiming") if cfg.get("compactTiming") in ("turn", "step") else "turn"
     out["patchEnabled"] = cfg.get("patchEnabled", True) is not False
     out["asarInject"] = cfg.get("asarInject", True) is not False
     out["autoUpdate"] = cfg.get("autoUpdate", True) is not False
@@ -181,10 +193,20 @@ def record_run(mode):
 # ---------- 定位 ZCode ----------
 
 def locate_zcode_cli(cfg):
-    """定位宿主（ZCode.exe 与引擎 zcode.cjs；引擎以 Node 模式运行时就是官方 CLI）。"""
+    """定位宿主（ZCode 可执行文件与引擎 zcode.cjs）。
+
+    桌面版是 ZCode.exe + resources/glm/zcode.cjs；远程 SSH 会话跑在 ZCode Server 上，
+    引擎是 release 里的 runtime/zcode.cjs，运行器是同目录的 node。
+    """
     if cfg.get("zcodeExe"):
         exe, entry = Path(cfg["zcodeExe"]), Path(cfg.get("zcodeCliEntry") or "")
         return (exe, entry) if exe.is_file() and entry.is_file() else None
+    # ZCode Server：优先用 agent 进程自带的运行时环境变量
+    rt = os.environ.get("ZCODE_SERVER_RUNTIME_ROOT")
+    if rt:
+        base = Path(rt)
+        if (base / "node").is_file() and (base / "zcode.cjs").is_file():
+            return base / "node", base / "zcode.cjs"
     cands = []
     if os.environ.get("ZCODE_WINDOWS_APP_INSTALL_DIR"):
         cands.append(Path(os.environ["ZCODE_WINDOWS_APP_INSTALL_DIR"]))
@@ -198,6 +220,13 @@ def locate_zcode_cli(cfg):
         exe, entry = base / "ZCode.exe", base / ZCODE_CJS
         if exe.is_file() and entry.is_file():
             return exe, entry
+    # 远程 Server 的手动调用（没有 agent 环境变量时，按 current.json 找 release）
+    cur = _read_json(HOME / ".zcode" / "server" / "current.json") or {}
+    rel = str(cur.get("releaseDir") or "")
+    if rel:
+        base = Path(rel) / "runtime"
+        if (base / "node").is_file() and (base / "zcode.cjs").is_file():
+            return base / "node", base / "zcode.cjs"
     return None
 
 
@@ -241,6 +270,57 @@ def _patched_fn(n, percent, wname):
             + b"return Math.min(" + native + b",Math.floor(w*p/100))}}")
 
 
+# ---- 时机 gate（第二处补丁点） ----
+# 在 autoCompactIfNeeded 的 rPt 判定之后插入：任务中途（modelStepIndex>0）且未到
+# 硬阈值时直接跳过，等下一轮开始再按软阈值判定。只读配置，不写任何全局状态。
+GATE_RE = re.compile(
+    rb"if\((?P<r>[\w$]+)\.shouldCompact&&(?P<o>[\w$]+)\.modelStepIndex>0\)\{"
+    rb"let __accH=.*?return \"skipped\"\}", re.S)
+RPTCALL_RE = re.compile(
+    rb"(?P<r>[\w$]+)=rPt\(\{messages:[\w$]+,config:[\w$]+,"
+    rb"consecutiveFailures:this\.autoCompactConsecutiveFailures,tokenOverride:[\w$]+,"
+    rb"hasEnoughHistory:[\w$]+\([\w$]+\)\}\);")
+VCI_SIG_RE = re.compile(
+    rb"async function (?P<f>[\w$]+)\((?P<a>[\w$]+),(?P<b>[\w$]+),(?P<c>[\w$]+),(?P<o>[\w$]+)\)\{")
+
+
+def _gates(data):
+    return list(GATE_RE.finditer(data))
+
+
+def _gate_bytes(res, opts):
+    """生成 gate。res=rPt 结果变量名，opts=autoCompactIfNeeded 第 4 个参数名。"""
+    return (b"if(" + res + b".shouldCompact&&" + opts + b".modelStepIndex>0){"
+            b'let __accH=40,__accT="turn";'
+            b'try{let __accR=typeof require=="function"?require:process.mainModule&&process.mainModule.require.bind(process.mainModule);'
+            b'if(__accR){let __accC=JSON.parse(__accR("fs").readFileSync(__accR("os").homedir()+"/'
+            + CFG_REL.encode() + b'","utf8"));'
+            b'if(__accC.compactTiming==="step")__accT="step";'
+            b'let __accP=__accC.autoCompactPercent,__accV=__accC.hardCompactPercent;'
+            b'if(!(__accV>=10&&__accV<=95))__accV=40;'
+            b'if(__accP>=10&&__accP<=95&&__accV<__accP)__accV=__accP;__accH=__accV}}catch(__accE){}'
+            b'if(__accT!=="step"&&' + res + b'.tokenCount<Math.floor(' + res + b".contextWindow*__accH/100))"
+            b'return "skipped"}')
+
+
+def _insert_gate(data):
+    """插入时机 gate；返回 (新数据, 错误)。已存在则原样返回。"""
+    gs = _gates(data)
+    if len(gs) > 1:
+        return None, "引擎里出现多处时机 gate，未改动"
+    if gs:
+        return data, ""
+    call = RPTCALL_RE.search(data)
+    if not call:
+        return None, "找不到 autoCompactIfNeeded 的判定点（ZCode 升级后代码有变），未改动"
+    start = data.rfind(b"async function ", 0, call.start())
+    sig = VCI_SIG_RE.match(data, start) if start >= 0 else None
+    if not sig or data.find(b"async function ", sig.end(), call.start()) != -1:
+        return None, "判定点不在预期的函数内，未改动"
+    gate = _gate_bytes(call.group("r"), sig.group("o"))
+    return data[:call.end()] + gate + data[call.end():], ""
+
+
 def inspect(data):
     """返回 (状态, 匹配对象)：patched=本插件补丁在位；clean=原文；foreign=被别的补丁改过。"""
     mine = list(FN_PATCHED.finditer(data))
@@ -254,21 +334,32 @@ def inspect(data):
 
 def _atomic_write(path, data):
     tmp = Path(path).with_name(Path(path).name + ".zcode-auto-compact.tmp")
+    try:
+        mode = path.stat().st_mode & 0o7777   # POSIX：保留原文件权限（避免替换后丢掉可执行位）
+    except OSError:
+        mode = None
     tmp.write_bytes(data)
+    if mode is not None:
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
     os.replace(tmp, path)
 
 
 def apply_patch(percent, cfg=None):
-    """确保引擎函数带着指定百分比；返回状态字典。"""
+    """确保引擎带着指定软阈值和时机 gate；返回状态字典。"""
     percent = int(_num(percent, PCT_MIN, PCT_MAX, DEFAULTS["autoCompactPercent"]))
     path = engine_path(cfg or load_config())
     if not path or not path.is_file():
         return {"state": "missing", "error": "找不到 ZCode 引擎文件"}
     data = path.read_bytes()
+    if len(_gates(data)) > 1:
+        return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
     state, m = inspect(data)
-    if state == "patched" and int(m.group("p")) == percent:
+    if state == "patched" and int(m.group("p")) == percent and len(_gates(data)) == 1:
         return {"state": "patched", "percent": percent, "changed": False, "path": str(path)}
-    if state == "patched":   # 百分比变了：先还原原文，再按新值重打
+    if state == "patched":   # 百分比变了，或缺 gate：先还原原文，再按新值重打
         data = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
         state, m = inspect(data)
     if state != "clean":
@@ -280,6 +371,11 @@ def apply_patch(percent, cfg=None):
     new = data[:m.start()] + _patched_fn(names, percent, wname) + data[m.end():]
     if inspect(new)[0] != "patched":
         return {"state": "error", "error": "补丁自检失败，未改动", "path": str(path)}
+    new, gate_err = _insert_gate(new)
+    if gate_err:
+        return {"state": "error", "error": gate_err, "path": str(path)}
+    if inspect(new)[0] != "patched" or len(_gates(new)) != 1:
+        return {"state": "error", "error": "时机 gate 自检失败，未改动", "path": str(path)}
     clean_sha = hashlib.sha256(data).hexdigest()
     try:   # 原版备份：还原不依赖它（按原文形状精确回退），仅作保险
         bak = DATA_DIR / "engine-backup" / ("zcode.cjs." + clean_sha[:16])
@@ -296,7 +392,7 @@ def apply_patch(percent, cfg=None):
         "time": time.time(), "percent": percent, "path": str(path),
         "zcodeBuild": os.environ.get("ZCODE_APP_VERSION"),
         "cleanSha256": clean_sha, "patchedSha256": hashlib.sha256(new).hexdigest(),
-        "windowSha256": _verify_window(data, m),
+        "windowSha256": _verify_window(data, m), "gate": True,
         "names": {k: v.decode() for k, v in names.items()}, "windowDefault": wname.decode()})
     return {"state": "patched", "percent": percent, "changed": True, "path": str(path),
             "cleanSha256": clean_sha}
@@ -322,19 +418,32 @@ def _verify_restore(clean, rec):
 
 
 def restore_engine(cfg=None):
-    """把引擎函数还原为原文。"""
+    """把引擎的两处改动（软阈值函数 + 时机 gate）还原为原文。"""
     path = engine_path(cfg or load_config())
     if not path or not path.is_file():
         return {"state": "missing", "error": "找不到 ZCode 引擎文件"}
     data = path.read_bytes()
+    gates = _gates(data)
+    if len(gates) > 1:
+        return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
+    if gates:
+        data = data[:gates[0].start()] + data[gates[0].end():]
     state, m = inspect(data)
     if state == "clean":
+        if gates:   # 只有 gate，没有阈值补丁
+            try:
+                _atomic_write(path, data)
+            except OSError as exc:
+                return {"state": "error", "error": "写入引擎文件失败：{}".format(exc), "path": str(path)}
+            _forget_engine()
+            return {"state": "clean", "changed": True, "path": str(path),
+                    "cleanSha256": hashlib.sha256(data).hexdigest()}
         _forget_engine()
         return {"state": "clean", "changed": False, "path": str(path)}
     if state != "patched":
         return {"state": state, "error": "引擎不是本插件打的补丁，未改动", "path": str(path)}
     clean = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
-    if inspect(clean)[0] != "clean":
+    if inspect(clean)[0] != "clean" or _gates(clean):
         return {"state": "error", "error": "还原结果自检失败，未改动", "path": str(path)}
     rec = _read_json(DATA_DIR / "engine-patch.json") or {}
     sha = hashlib.sha256(clean).hexdigest()
@@ -363,10 +472,14 @@ def engine_info(cfg=None):
     info = {"path": str(path) if path else None, "patchEnabled": bool(cfg.get("patchEnabled"))}
     if not path or not path.is_file():
         return dict(info, state="missing")
-    state, m = inspect(path.read_bytes())
+    data = path.read_bytes()
+    state, m = inspect(data)
     info["state"] = state
+    info["hardPercent"] = cfg.get("hardCompactPercent")
+    info["timing"] = cfg.get("compactTiming")
     if state == "patched":
         info["percent"] = int(m.group("p"))
+        info["gate"] = len(_gates(data)) == 1
     rec = _read_json(DATA_DIR / "engine-patch.json")
     if isinstance(rec, dict) and rec.get("time"):
         info.update({"appliedAt": rec["time"], "zcodeBuild": rec.get("zcodeBuild")})
@@ -413,6 +526,7 @@ def ensure_injection(cfg=None):
         cfg = cfg or load_config()
         if not cfg.get("asarInject", True):
             return
+        sync_runtime_files()
         pend = asar_inject.pending_status()
         if pend.get("pending"):
             # 已有待收尾替换：补拉一个 waiter（幂等；前一个可能已死），完全退出后自动换入
@@ -421,7 +535,6 @@ def ensure_injection(cfg=None):
             except Exception:
                 pass
             return
-        sync_runtime_files()
         if not (DATA_DIR / "inject-acc.cjs").is_file():
             return
         asar = asar_path_of(cfg)
@@ -598,6 +711,8 @@ def do_config(args):
                 val = args[i + 1]
                 if typ is bool:
                     changes[key] = val.lower() in ("on", "true", "1", "yes")
+                elif typ is str:
+                    changes[key] = val.strip().lower()
                 else:
                     changes[key] = int(val)
                 i += 1
@@ -605,12 +720,13 @@ def do_config(args):
                 raise ValueError("未知参数 {}".format(a))
             i += 1
     except (IndexError, ValueError) as exc:
-        print(json.dumps({"error": str(exc), "usage": "config [--percent N] [--patch on|off] [--interval N] "
-                            "[--auto-update on|off] [--reset]"}, ensure_ascii=False))
+        print(json.dumps({"error": str(exc), "usage": "config [--percent N] [--hard N] [--timing turn|step] "
+                            "[--patch on|off] [--interval N] [--auto-update on|off] [--reset]"}, ensure_ascii=False))
         return 2
     if changes:
         save_user_config(changes)
     cfg = load_config()
+    ensure_injection(cfg)   # 同步数据目录里的注入脚本（升级后仅改阈值也能换上新 UI）
     action = None
     if ("autoCompactPercent" in changes or "patchEnabled" in changes) and cfg["patchEnabled"]:
         action = apply_patch(cfg["autoCompactPercent"], cfg)   # 阈值变了：同步补丁

@@ -4,14 +4,14 @@
     {
       "name": "zcode-auto-compact",
       "source": "./zcode-auto-compact",
-      "version": "1.0.6",
-      "description": "Makes ZCode's built-in auto-compact trigger at a configurable percentage of the model's context window (default 35%). A reversible patch to one engine function plus a threshold slider injected into the context-usage popup (one-line app.asar entry, reversible); nothing is injected into the model context. Settings dialog (/compact-settings), engine/asar restore and self-update via the official zcode CLI.",
+      "version": "1.0.8",
+      "description": "Makes ZCode's built-in auto-compact trigger at configurable soft/hard thresholds (default 30% at turn start, 40% mid-turn). A reversible patch to two engine points plus a two-handle slider (soft/hard with the defer band between them) injected into the context-usage popup (one-line app.asar entry, reversible); nothing is injected into the model context. Settings dialog (/compact-settings), engine/asar restore and self-update via the official zcode CLI. For remote SSH workspaces it can also be installed on the ZCode Server host, patching that release's runtime/zcode.cjs and re-patching after Server upgrades.",
       "displayName": "ZCode Auto Compact",
       "displayName_i18n": {
         "zh-CN": "自动上下文压缩"
       },
       "description_i18n": {
-        "zh-CN": "自动上下文压缩：让 ZCode 自带的自动压缩按设定的百分比触发（默认为模型上下文窗口的 35%）。给引擎的一个函数打可还原补丁，并在上下文容量弹窗里注入阈值滑块（app.asar 入口一行、可还原）；不往模型上下文注入文字。带设置弹窗（/compact-settings）、引擎/asar 还原与自动更新。"
+        "zh-CN": "自动上下文压缩：让 ZCode 自带的自动压缩按软/硬两档阈值触发（默认轮次开始 30%、任务中 40%）。给引擎两处打可还原补丁，并在上下文容量弹窗里注入两个滑钮（软/硬阈值，中间为任务中不打断的区间；app.asar 入口一行、可还原）；不往模型上下文注入文字。带设置弹窗（/compact-settings）、引擎/asar 还原与自动更新。远程 SSH 会话可装到 ZCode Server 一侧，补丁打在远端的 runtime/zcode.cjs，Server 升级后自动重打。"
       },
       "category": "productivity"
     }

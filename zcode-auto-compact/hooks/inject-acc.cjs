@@ -16,33 +16,43 @@
       fs.appendFileSync(path.join(ROOT, "inject-log.jsonl"), line);
     } catch (e) { }
   }
-  function readPercent() {
+  function readConfig() {
+    var p = 30, h = 40;
     try {
-      var c = JSON.parse(fs.readFileSync(CFG, "utf8")).autoCompactPercent;
-      return (typeof c === "number" && c >= 10 && c <= 95) ? Math.floor(c) : 35;
-    } catch (e) { return 35; }
+      var c = JSON.parse(fs.readFileSync(CFG, "utf8")) || {};
+      if (typeof c.autoCompactPercent === "number" && c.autoCompactPercent >= 10 && c.autoCompactPercent <= 95)
+        p = Math.floor(c.autoCompactPercent);
+      if (typeof c.hardCompactPercent === "number" && c.hardCompactPercent >= 10 && c.hardCompactPercent <= 95)
+        h = Math.floor(c.hardCompactPercent);
+    } catch (e) { }
+    if (h < p) h = p;
+    return { p: p, h: h };
   }
-  function writePercent(p) {
-    p = Math.max(10, Math.min(95, Math.floor(Number(p) || 0)));
+  function writeConfig(p, h) {
+    var cur = readConfig();
+    p = (Number.isFinite(Number(p)) && Number(p) >= 10 && Number(p) <= 95) ? Math.floor(Number(p)) : cur.p;
+    h = (Number.isFinite(Number(h)) && Number(h) >= 10 && Number(h) <= 95) ? Math.floor(Number(h)) : cur.h;
+    if (h < p) h = p;
     try {
       var raw = {};
       try { raw = JSON.parse(fs.readFileSync(CFG, "utf8")) || {}; } catch (e) { }
       raw.autoCompactPercent = p;
+      raw.hardCompactPercent = h;
       var tmp = CFG + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n");
       fs.renameSync(tmp, CFG);
-    } catch (e) { logEvent("write-failed", { percent: p }); }
-    return p;
+    } catch (e) { logEvent("write-failed", { percent: p, hard: h }); }
+    return { p: p, h: h };
   }
   try { electron = require("electron"); } catch (e) { return; }
   var app = electron.app, BrowserWindow = electron.BrowserWindow, session = electron.session;
 
-  function broadcast(p) {
+  function broadcast(c) {
     try {
       BrowserWindow.getAllWindows().forEach(function (w) {
         try {
           if (!w.isDestroyed()) w.webContents.executeJavaScript(
-            "window.__accUpdate&&window.__accUpdate(" + p + ")").catch(function () { });
+            "window.__accUpdate&&window.__accUpdate(" + c.p + "," + c.h + ")").catch(function () { });
         } catch (e) { }
       });
     } catch (e) { }
@@ -53,7 +63,8 @@
       var stat = fs.statSync(RENDERER);   // kill-switch：删掉渲染脚本即不再注入
       if (!stat.isFile()) return;
       var js = fs.readFileSync(RENDERER, "utf8");
-      wc.executeJavaScript(js + "\n;window.__accInit&&window.__accInit(" + readPercent() + ");")
+      var c = readConfig();
+      wc.executeJavaScript(js + "\n;window.__accInit&&window.__accInit(" + c.p + "," + c.h + ");")
         .catch(function () { });
     } catch (e) { }
   }
@@ -70,13 +81,14 @@
         function (details, cb) {
           var u = null;
           try { u = new URL(details.url); } catch (e) { return cb({ cancel: true }); }
-          var p = u.searchParams.get("p");
-          if (u.pathname === "/set" && p !== null) {
-            var v = writePercent(p);
-            logEvent("set", { percent: v });
+          var p = u.searchParams.get("p"), h = u.searchParams.get("h");
+          if (u.pathname === "/set" && (p !== null || h !== null)) {
+            var v = writeConfig(p, h);
+            logEvent("set", { percent: v.p, hard: v.h });
             broadcast(v);
           } else if (u.pathname === "/attach") {
-            logEvent("attach", { percent: readPercent() });
+            var cur = readConfig();
+            logEvent("attach", { percent: cur.p, hard: cur.h });
           } else if (u.pathname === "/diag") {
             var d = {};
             u.searchParams.forEach(function (val, key) { d[key] = String(val).slice(0, 140); });
@@ -96,7 +108,8 @@
           try { BrowserWindow.getAllWindows().forEach(wireWindow); } catch (e) { }
         }, 15000);
       } catch (e) { }
-      logEvent("boot", { percent: readPercent() });
+      var c = readConfig();
+      logEvent("boot", { percent: c.p, hard: c.h });
     }).catch(function () { });
   } catch (e) { }
 })();

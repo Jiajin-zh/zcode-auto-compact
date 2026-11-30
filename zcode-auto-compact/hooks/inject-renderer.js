@@ -1,14 +1,15 @@
 /* zcode-auto-compact 渲染层：在「上下文容量」弹窗里注入自动压缩阈值分区。
  * 标题行直接克隆原生标题行 DOM（样式与「上下文容量」完全一致）；滑块与原生
- * 进度条同视觉重量。改动即时写入配置（经主进程），运行中的引擎每次判定都会
- * 重读该值——即改即生效，全部会话生效。
+ * 进度条同视觉重量。两个滑钮：左=轮次开始软阈值，右=任务中硬阈值，两钮之间
+ * 的区间就是「任务进行中不打断」的区域。改动即时写入配置（经主进程），运行中
+ * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 10;
+  var VER = 12;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
-  var P = 35;
+  var P = 30, H = 40;
   var HC = '[data-slot="hover-card-content"]';
   var ROW = "acc-ac-sec";
   var MIN = 10, MAX = 95;
@@ -21,10 +22,9 @@
     } catch (e) { }
   };
 
-  function send(path, p) {
+  function send(path) {
     try {
-      fetch("https://acc-inject.local" + path + (p === undefined ? "" : "?p=" + p),
-        { mode: "no-cors" }).catch(function () { });
+      fetch("https://acc-inject.local" + path, { mode: "no-cors" }).catch(function () { });
     } catch (e) { }
   }
   var diagSeen = {};
@@ -35,12 +35,29 @@
     diagSeen[key] = now;
     send("/diag?r=" + encodeURIComponent(reason) + "&x=" + encodeURIComponent(String(extra || "").slice(0, 400)));
   }
-  window.__accSet = function (p) { P = p; paint(); send("/set", p); };
-  window.__accUpdate = function (p) { P = p; paint(); };
-  window.__accInit = function (p) { P = p; scan(); };
+  function norm(p, h) {
+    p = Math.floor(Number(p)); h = Math.floor(Number(h));
+    if (!(p >= MIN && p <= MAX)) p = P;
+    if (!(h >= MIN && h <= MAX)) h = H;
+    if (h < p) h = p;
+    return [p, h];
+  }
+  window.__accSet = function (p, h) {
+    var v = norm(p, h); P = v[0]; H = v[1];
+    paint();
+    send("/set?p=" + P + "&h=" + H);
+  };
+  window.__accUpdate = function (p, h) {
+    var v = norm(p, h); P = v[0]; H = v[1];
+    paint();
+  };
+  window.__accInit = function (p, h) {
+    var v = norm(p, h); P = v[0]; H = v[1];
+    scan();
+  };
 
-  /* 样式：与原生上下文进度条同一套观感（高度/圆角/轨道与填充色都取自原生元素），
-     只保留一个更小的滑钮用于拖动 */
+  /* 样式：与原生上下文进度条同一套观感（高度/圆角/轨道与填充色都取自原生元素）。
+     轨道上两个滑钮，之间的半透明带子表示「任务中先不压」的区间。 */
   var STYLE_ID = "acc-ac-style";
   var ACC = "var(--color-primary, var(--primary, #3370ff))";
   var FILL = ACC, TRACK = "rgba(128,128,128,.18)";
@@ -50,27 +67,32 @@
     st = document.createElement("style");
     st.id = STYLE_ID;
     st.textContent = ""
-      + ".acc-ac-range{-webkit-appearance:none;appearance:none;width:100%;height:8px;"
-      + "border-radius:6px;background:rgba(128,128,128,.18);outline:none;margin:12px 0 0;cursor:pointer;}"
-      + ".acc-ac-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;"
-      + "border-radius:50%;background:#fff;border:2px solid var(--acc-fill," + ACC + ");"
-      + "box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .12s ease;}"
-      + ".acc-ac-range:hover::-webkit-slider-thumb{transform:scale(1.08);}"
-      + ".acc-ac-range:active::-webkit-slider-thumb{transform:scale(1.15);}";
+      + ".acc-ac-r2{margin:12px 0 0;}"
+      + ".acc-ac-track{position:relative;height:8px;border-radius:6px;background:rgba(128,128,128,.18);"
+      + "outline:none;cursor:pointer;touch-action:none;}"
+      + ".acc-ac-fill,.acc-ac-band{position:absolute;top:0;bottom:0;left:0;border-radius:6px;pointer-events:none;}"
+      + ".acc-ac-fill{background:var(--acc-fill," + ACC + ");}"
+      + ".acc-ac-band{background:var(--acc-fill," + ACC + ");opacity:.28;}"
+      + ".acc-ac-thumb{position:absolute;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;"
+      + "background:#fff;border:2px solid var(--acc-fill," + ACC + ");box-shadow:0 1px 2px rgba(0,0,0,.2);"
+      + "cursor:grab;touch-action:none;}"
+      + ".acc-ac-thumb:active{cursor:grabbing;}"
+      + ".acc-ac-thumb:focus{outline:none;box-shadow:0 0 0 3px rgba(51,112,255,.22);}";
     document.head.appendChild(st);
     cleanups.push(function () { try { st.remove(); } catch (e) { } });
   }
   /* 取原生进度条的尺寸与颜色：轨道 = progress 的背景，填充 = indicator（或首个分段）的背景 */
   function syncNativeLook(card) {
-    if (!card || !slider) return;
+    if (!card || !track) return;
     try {
       var prog = card.querySelector('[data-slot="progress"]');
       if (!prog) return;
       var cs = getComputedStyle(prog);
       var h = parseFloat(cs.height);
-      if (h > 0) slider.style.height = cs.height;
-      if (cs.borderRadius) slider.style.borderRadius = cs.borderRadius;
+      if (h > 0) track.style.height = cs.height;
+      if (cs.borderRadius) track.style.borderRadius = cs.borderRadius;
       if (cs.backgroundColor) TRACK = cs.backgroundColor;
+      track.style.background = TRACK;
       var ind = prog.querySelector('[data-slot="progress-indicator"]');
       if (ind) {
         var fill = getComputedStyle(ind).backgroundColor;
@@ -80,14 +102,15 @@
         }
         if (fill && !/rgba\(0, 0, 0, 0\)|transparent/.test(fill)) FILL = fill;
       }
-      slider.style.setProperty("--acc-fill", FILL);
+      if (track.parentElement) track.parentElement.style.setProperty("--acc-fill", FILL);
       paint();
-      diag("look", "h=" + slider.style.height + " r=" + slider.style.borderRadius
+      diag("look", "h=" + track.style.height + " r=" + track.style.borderRadius
         + " fill=" + FILL + " track=" + TRACK);
     } catch (e) { }
   }
 
-  var slider = null, valEl = null, labEl = null, fontOk = false;
+  var track = null, fill = null, band = null, thumbL = null, thumbR = null;
+  var valEl = null, labEl = null, fontOk = false;
 
   /* 字体对齐：克隆行会丢掉祖先节点提供的字号/字重，这里从原生标题（「上下文容量」）
      和原生标值上取计算样式，逐项内联到本分区，保证与原生完全一致。 */
@@ -148,6 +171,7 @@
     el.textContent = text;
     return el;
   }
+  function headerValue() { return P + "% → " + H + "%"; }
   function buildHeader(card) {
     var nat = nativeHeader(card);
     if (nat) {
@@ -164,8 +188,8 @@
         row.style.marginTop = "0";
         var lab = cloneText(nat.lab, "自动压缩阈值");   // 类名与「上下文容量」完全一致
         row.appendChild(lab);
-        var val = nat.val ? cloneText(nat.val, P + "%") : document.createElement("span");
-        if (!nat.val) val.textContent = P + "%";
+        var val = nat.val ? cloneText(nat.val, headerValue()) : document.createElement("span");
+        if (!nat.val) val.textContent = headerValue();
         row.appendChild(val);
         labEl = lab;
         valEl = val;
@@ -182,41 +206,97 @@
     l.textContent = "自动压缩阈值";
     valEl = document.createElement("span");
     valEl.className = "ml-auto shrink-0 text-right font-mono text-ui-sm text-foreground-subtle";
-    valEl.textContent = P + "%";
+    valEl.textContent = headerValue();
     fb.appendChild(l);
     fb.appendChild(valEl);
     labEl = l;
     fontOk = false;
     return fb;
   }
+  function pct(v) { return (v - MIN) * 100 / (MAX - MIN); }
   function paint() {
-    if (valEl && valEl.textContent !== P + "%") valEl.textContent = P + "%";
-    if (slider) {
-      var pct = (P - MIN) * 100 / (MAX - MIN);
-      slider.style.background = "linear-gradient(to right," + FILL + " " + pct + "%, " + TRACK + " " + pct + "%)";
+    if (valEl) {
+      var t = headerValue();
+      if (valEl.textContent !== t) valEl.textContent = t;
     }
+    if (!track) return;
+    var lp = pct(P), hp = pct(H);
+    fill.style.width = lp + "%";
+    band.style.left = lp + "%";
+    band.style.width = Math.max(0, hp - lp) + "%";
+    thumbL.style.left = lp + "%";
+    thumbR.style.left = hp + "%";
+    thumbL.setAttribute("aria-valuenow", String(P));
+    thumbR.setAttribute("aria-valuenow", String(H));
+  }
+  var drag = 0, timer = null;
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () { window.__accSet(P, H); }, 250);   // 拖动停顿再落盘
+  }
+  function valueAt(e) {
+    var r = track.getBoundingClientRect();
+    var x = r.width > 0 ? (e.clientX - r.left) / r.width : 0;
+    return Math.round(MIN + Math.max(0, Math.min(1, x)) * (MAX - MIN));
+  }
+  function clampSoft(v) { return Math.max(MIN, Math.min(H - 1, v)); }
+  function clampHard(v) { return Math.max(P + 1, Math.min(MAX, v)); }
+  function applyDrag(v) {
+    if (drag === 1) P = clampSoft(v); else H = clampHard(v);
+    paint();
+    schedule();
+  }
+  function wireThumb(el, which) {
+    el.addEventListener("keydown", function (e) {
+      var d = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+      if (!d) return;
+      e.preventDefault();
+      if (which === 1) P = clampSoft(P + d); else H = clampHard(H + d);
+      paint();
+      schedule();
+    });
   }
   function build(card) {
     ensureStyle();
     var sec = document.createElement("div");
     sec.className = ROW;
     sec.appendChild(buildHeader(card));
-    slider = document.createElement("input");
-    slider.type = "range";
-    slider.min = String(MIN);
-    slider.max = String(MAX);
-    slider.step = "1";
-    slider.value = String(P);
-    slider.className = "acc-ac-range";
-    slider.setAttribute("aria-label", "自动压缩阈值百分比");
-    var timer = null;
-    slider.addEventListener("input", function () {
-      P = Number(slider.value);
-      paint();
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(function () { window.__accSet(P); }, 250);   // 拖动停顿再落盘
+
+    var wrap = document.createElement("div");
+    wrap.className = "acc-ac-r2";
+    track = document.createElement("div");
+    track.className = "acc-ac-track";
+    fill = document.createElement("div"); fill.className = "acc-ac-fill";
+    band = document.createElement("div"); band.className = "acc-ac-band";
+    thumbL = document.createElement("div"); thumbL.className = "acc-ac-thumb";
+    thumbR = document.createElement("div"); thumbR.className = "acc-ac-thumb";
+    [[thumbL, 1, "轮次开始阈值"], [thumbR, 2, "任务中硬阈值"]].forEach(function (it) {
+      it[0].tabIndex = 0;
+      it[0].setAttribute("role", "slider");
+      it[0].setAttribute("aria-valuemin", String(MIN));
+      it[0].setAttribute("aria-valuemax", String(MAX));
+      it[0].setAttribute("aria-label", it[2]);
+      wireThumb(it[0], it[1]);
     });
-    sec.appendChild(slider);
+    track.appendChild(fill);
+    track.appendChild(band);
+    track.appendChild(thumbL);
+    track.appendChild(thumbR);
+    wrap.appendChild(track);
+    sec.appendChild(wrap);
+
+    track.addEventListener("pointerdown", function (e) {
+      try { e.preventDefault(); } catch (_) { }
+      var v = valueAt(e);
+      drag = Math.abs(v - P) <= Math.abs(v - H) ? 1 : 2;
+      applyDrag(v);
+      try { track.setPointerCapture(e.pointerId); } catch (_) { }
+    });
+    track.addEventListener("pointermove", function (e) { if (drag) applyDrag(valueAt(e)); });
+    function endDrag() { if (!drag) return; drag = 0; schedule(); }
+    track.addEventListener("pointerup", endDrag);
+    track.addEventListener("pointercancel", endDrag);
+
     paint();
     return sec;
   }

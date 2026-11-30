@@ -1,22 +1,25 @@
 # zcode-auto-compact · ZCode 自动上下文压缩
 
-让 ZCode 自带的上下文自动压缩**按你设定的百分比提前触发**，并直接在**上下文容量弹窗里调滑块**——拖完即时生效，全部会话生效，不经过模型。
+让 ZCode 自带的上下文自动压缩**按你设定的百分比提前触发**，并直接在**上下文容量弹窗里拖两个滑钮**——拖完即时生效，全部会话生效，不经过模型。
 
 <!-- TODO: 补一张最终版弹窗截图到 docs/ 并取消注释：<p><img src="docs/popup.png" width="360"/></p> -->
 
 ```
-自动压缩阈值 = 模型上下文窗口 × 百分比（默认 35%），且不会晚于 ZCode 原生阈值
+软阈值（每轮开始）= 窗口 × 30%；硬阈值（任务中）= 窗口 × 40%；都不晚于 ZCode 原生阈值
 ```
 
-默认 35%：1M 窗口用到约 350K tokens 时自动压缩；原生默认要到 ~90% 以上才压。
+默认 30/40：1M 窗口在每轮开始时用到约 300K 就先压；任务进行中要涨到 400K 才压，
+避免在工具调用中间突兀地打断。原生默认要到 ~90% 以上才压。
 
 ## 功能一览
 
 | 能力 | 说明 |
 | --- | --- |
-| 弹窗内滑块 | 悬停输入框旁的上下文用量指示器（圆环/百分比）→ 弹窗顶部第一行「自动压缩阈值」；拖动停顿 250ms 即写入 |
+| 弹窗内双滑钮 | 悬停输入框旁的上下文用量指示器（圆环/百分比）→ 弹窗顶部「自动压缩阈值」两个滑钮：左=轮次开始软阈值，右=任务中硬阈值，中间半透明带子就是「任务中不打断」的区间；拖动停顿 250ms 即写入 |
+| 两档时机 | 每轮开始按软阈值压（上一轮工具链已收尾）；任务进行中要涨到硬阈值才压（安全阀，防撞模型硬窗口）。可切回旧的「每步都按软阈值」 |
+| 远程会话 | 远程 SSH 工作区跑在 ZCode Server 上，压缩由远端引擎判定。在远端安装本插件后，SessionStart 会把同一补丁打到 `~/.zcode/server/releases/<版本>/runtime/zcode.cjs`，Server 升级后自动重打（重打后下一次 agent 启动生效）。本机滑钮只写本机设置；远程阈值改远端的 `~/.zcode/zcode-auto-compact/config.json` |
 | 即时生效 | 运行中的引擎**每次判定压缩时实时重读配置**——改完当前会话与所有会话立即按新阈值，无需重启 |
-| 设置窗口 | `/compact-settings` 打开；`/compact-settings 60` 直接设；双击插件目录 `settings.cmd` 秒开（不经过模型） |
+| 设置窗口 | `/compact-settings` 打开；`/compact-settings 30 40` 直接设；双击插件目录 `settings.cmd` 秒开（不经过模型） |
 | 自动更新 | 经 ZCode 官方 CLI（`plugins marketplace update` + `plugins update`）：新会话检查、每小时限频、安装前语法预检、坏版本拒装 |
 | 自修复 | ZCode 升级覆盖引擎/asar 后，下个会话自动重打补丁；目标代码形状不符则拒绝改动并在设置里显示状态 |
 | 零打扰 | 不往模型上下文注入任何文字；无状态条、无监控常驻（仅换文件时短暂存在后台 waiter） |
@@ -25,9 +28,9 @@
 
 | 改动 | 范围 | 还原 |
 | --- | --- | --- |
-| 引擎 `resources/glm/zcode.cjs` | 仅 `getAutoCompactThreshold` 一个函数（约 82 → 740 字节）；阈值取 `min(原生阈值, 窗口×百分比)`，窗口用 ZCode 自己解析的模型设置 | `restore-engine`：按原文形状精确回退 + 目标函数及紧邻上下文的 SHA256 校验（1.0.2 起，不受同文件里其它补丁影响） |
+| 引擎 `resources/glm/zcode.cjs` | 两处：`getAutoCompactThreshold`（软阈值，约 82 → 1.2K 字节）+ `autoCompactIfNeeded` 的 rPt 判定点（时机 gate，约 0.6K 字节）；阈值取 `min(原生阈值, 窗口×软阈值百分比)`，gate 在任务中途按硬阈值跳过。窗口用 ZCode 自己解析的模型设置 | `restore-engine`：两处都按原文形状精确回退 + 目标函数及紧邻上下文的 SHA256 校验（1.0.2 起，不受同文件里其它补丁影响） |
 | `app.asar` | 主入口 `out/main/index.js` **尾部一行** dynamic import（141 字节），其余 31963 个文件逐字节不变，入口经语法检查后才写入 | `restore-asar`：剥离注入行后逐字节还原 |
-| 滑块 UI | 主进程 loader 只做三件事：挂滑块、经主进程读写配置、记日志；全部 try/catch，任何异常不影响 ZCode | 删除 `~/.zcode/zcode-auto-compact/inject-renderer.js`，重启后消失 |
+| 滑钮 UI | 主进程 loader 只做三件事：挂两个滑钮、经主进程读写配置、记日志；全部 try/catch，任何异常不影响 ZCode | 删除 `~/.zcode/zcode-auto-compact/inject-renderer.js`，重启后消失 |
 
 设置存于 `~/.zcode/zcode-auto-compact/config.json`（升级插件不丢）；带防抖与跨进程锁。
 
@@ -42,19 +45,21 @@
    - `git@github.com:Jiajin-zh/zcode-auto-compact.git`（**HTTPS 被网络重置时用这个**，需本机有可用的 GitHub SSH key）
 2. 个人 → 对应市场 → 「自动上下文压缩」→ 安装
 3. **完全退出并重开 ZCode**（托盘退出，关窗不算；首次必须，之后改阈值免重启）
-4. 悬停输入框旁的上下文指示器 → 弹窗顶部即滑块
+4. 悬停输入框旁的上下文指示器 → 弹窗顶部即两个滑钮
 
 **方式 B · zip（内网/离线）**：从 [dist/](dist/) 下载 zip 解压到**固定目录**，把该目录作为本地插件市场添加，其余同上。
 
-**发给别人**：把 `Jiajin-zh/zcode-auto-compact` 发给对方，对方在 插件市场 → 添加 → 添加插件市场 里粘贴即可（公开仓库，不需要给任何 key）；对方网络到不了 GitHub 时，把 `dist/zcode-auto-compact-v1.0.5.zip` 发过去，解压到固定目录，把该目录作为本地插件市场添加。对方需要 Python 3.8+。
+**发给别人**：把 `Jiajin-zh/zcode-auto-compact` 发给对方，对方在 插件市场 → 添加 → 添加插件市场 里粘贴即可（公开仓库，不需要给任何 key）；对方网络到不了 GitHub 时，把 `dist/zcode-auto-compact-v1.0.8.zip` 发过去，解压到固定目录，把该目录作为本地插件市场添加。对方需要 Python 3.8+。
 
 ## 配置
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `autoCompactPercent` | `35` | 达到模型上下文窗口的该百分比时自动压缩（10–95） |
+| `autoCompactPercent` | `30` | 软阈值：每轮开始时，用量达到模型上下文窗口的该百分比就先压（10–95） |
+| `hardCompactPercent` | `40` | 硬阈值：任务进行中涨到该百分比才压（10–95，且不低于软阈值） |
+| `compactTiming` | `turn` | `turn`=轮次开始用软阈值、任务中用硬阈值；`step`=每步都用软阈值（旧行为） |
 | `patchEnabled` | `true` | 引擎补丁开关（`restore-engine` 会置 `false`） |
-| `asarInject` | `true` | 弹窗滑块注入开关（`restore-asar` 会置 `false`） |
+| `asarInject` | `true` | 弹窗滑钮注入开关（`restore-asar` 会置 `false`） |
 | `autoUpdate` | `true` | 自动更新开关 |
 | `autoUpdateIntervalMinutes` | `60` | 两次自动检查的最小间隔 |
 
@@ -63,9 +68,9 @@
 ## 命令速查
 
 ```bash
-python hooks/autocompact.py config [--percent N] [--patch on|off] [--auto-update on|off] [--reset]
-python hooks/autocompact.py inject          # 确保弹窗滑块注入在位（幂等）
-python hooks/autocompact.py restore-engine  # 引擎函数还原为原文
+python hooks/autocompact.py config [--percent N] [--hard N] [--timing turn|step] [--patch on|off] [--auto-update on|off] [--reset]
+python hooks/autocompact.py inject          # 确保弹窗滑钮注入在位（幂等）
+python hooks/autocompact.py restore-engine  # 两处引擎改动都还原为原文
 python hooks/autocompact.py restore-asar    # 剥离 app.asar 注入行
 python hooks/autocompact.py self-update --force   # 立即检查并安装更新
 ```
@@ -73,14 +78,16 @@ python hooks/autocompact.py self-update --force   # 立即检查并安装更新
 ## 常见问题
 
 - **为什么首次要完全重启？** 引擎与 app.asar 只在进程启动时加载；首次打补丁/注入后需重启一次。之后**改阈值全程热生效**（引擎每次判定重读配置）。
-- **滑动后多久生效？** 停顿 250ms 落盘，下一次模型请求的压缩判定即按新值；所有窗口的滑块即时同步。
+- **为什么到了软阈值却不一定马上压？** 软阈值只在**每轮开始时**判定；任务进行中要涨到硬阈值才压。这样不会在 agent 连续调工具的中途突然停下做摘要；长任务仍由硬阈值兜底，避免撞模型硬窗口。
+- **什么时候压最合适？** 轮次边界（你发消息、模型还没回复）是最自然的节点：上一轮工具链已收尾，摘要不会切断正在进行的任务，你本来也在等回复。任务中间只在接近硬阈值时压，属于安全阀。
+- **滑动后多久生效？** 停顿 250ms 落盘，下一次模型请求的压缩判定即按新值；所有窗口的两个滑钮即时同步。
 - **支持哪些模型？** 窗口按 ZCode 模型设置解析（如 GLM 1M、DeepSeek 1M）；百分比相对当前会话模型的窗口计算。
 - **ZCode 升级后会失效吗？** 引擎/asar 会被换新，下个会话自动重打；若新版代码形状改变则拒绝改动（fail-safe），设置窗口会显示状态。
 - **ZCode 4.0.0 上引擎补丁没打上？** 需要 1.0.1 及以上。4.0.0 的引擎里压缩后的名字会出现 `$` 开头（如 `$ue`），1.0.0 的形状匹配不认 `$`，把它判成「形状不符」而拒绝改动（状态显示 `foreign`）。1.0.1 起标识符按 `[\w$]+` 匹配，在 3.19.1 上的行为不变。
 - **补丁显示已打上却不生效？** 看数据目录里的 `engine-heartbeat.json` 在新会话里有没有更新（补丁后的函数首次运行时写出）。另外 4.0.0 的桌面端代码里有 `ZCODE_DESKTOP_AGENT_BYTECODE=1` 开关，开启后会话改跑字节码版引擎，源码补丁不生效；当前版本默认不开。
 - **和 zcode-adb-patch 一起用要注意什么？** 两者是独立插件，改同一个引擎文件的不同位置，可共存，先后顺序无关（本插件 1.0.2 起）：zcode-adb-patch 替换引擎前后会确认文件有没有被别的进程改过，两个钩子同时运行也不会互相覆盖；本插件的 `restore-engine` 只校验目标函数及紧邻上下文，不被别处的改动误伤。若 adb 补丁是用 `re-patch-adb.sh` 脚本打的，先跑脚本再开新会话（脚本要存下该版本的原版）。本插件低于 1.0.2 时，先让它打、后打 adb 补丁会让 `restore-engine` 因整文件哈希不一致而拒绝写入。
 - **钩子以崩溃码退出（3221225477，日志里有 `Fatal Python error: _enter_buffered_busy`）？** 旧版在宿主没有关闭钩子标准输入的情况下，会在工作做完后的退出阶段崩溃（不影响补丁结果）。ZCode 正常会关闭，所以一般遇不到；1.0.2 起改为直接退出。
-- **会影响远程 SSH 会话吗？** 不会——本插件只改本机 ZCode 安装目录内的文件；远端主机不受影响。
+- **远程 SSH 会话也生效吗？** 默认只改本机，远程会话由远端 ZCode Server 的引擎决定。1.0.8 起支持：在远端（Server 所在机器）安装本插件，SessionStart 会把补丁打到 `~/.zcode/server/releases/<版本>/runtime/zcode.cjs`，Server 升级后自动重打（重打后下一次 agent 启动生效）；设置同样读远端的 `~/.zcode/zcode-auto-compact/config.json`（默认 30/40）。注意本机弹窗滑钮只写本机配置，不会同步到远端。
 
 ## 卸载
 
@@ -88,7 +95,7 @@ python hooks/autocompact.py self-update --force   # 立即检查并安装更新
 
 ## 兼容性
 
-已在 **Windows 11 + ZCode 3.19.1** 完整验证。**ZCode 4.0.0**：引擎补丁已验证（需 1.0.1）；弹窗滑块已实测显示（1.0.2 起）。1.0.3 修好标题字号——4.0.0 的原生标题行不再带 `justify-between`，旧逻辑会误克隆下面的小字行，现在按「上下文容量」那个 span 的类名重建（实测 `14px/500` 与原生一致）；1.0.4 让滑块与原生进度条统一观感：高度、圆角、轨道色、填充色都取自原生 `progress` 元素（实测 `8px/6px`、填充 `rgb(11,127,255)`），只保留一个 12px 的滑钮。macOS/Linux 上引擎补丁与 asar 注入逻辑通用（文件替换无需等待，POSIX 语义），未做系统级验证。补丁按代码形状匹配，版本不符时拒绝改动而非乱改。
+已在 **Windows 11 + ZCode 3.19.1** 完整验证。**ZCode 4.0.0**：引擎补丁已验证（需 1.0.1）；弹窗滑钮已实测显示（1.0.2 起）。1.0.3 修好标题字号——4.0.0 的原生标题行不再带 `justify-between`，旧逻辑会误克隆下面的小字行，现在按「上下文容量」那个 span 的类名重建（实测 `14px/500` 与原生一致）；1.0.4 让滑钮与原生进度条统一观感：高度、圆角、轨道色、填充色都取自原生 `progress` 元素（实测 `8px/6px`、填充 `rgb(11,127,255)`）。1.0.7 起改为双滑钮（软/硬阈值，中间为任务中不打断的区间），并在引擎的 `autoCompactIfNeeded` 判定点加时机 gate；单滑钮旧样式仍在 1.0.4–1.0.6。1.0.8 起支持 ZCode Server（远程 SSH 会话）：远端安装本插件后自动定位 `~/.zcode/server/current.json` 指向的 release 引擎，并在 Server 升级后重打。1.0.8 同时修正升级细节：只改阈值（`/compact-settings` 或设置窗口保存）时也会同步刷新数据目录里的注入脚本，不必再等下一个会话启动。macOS/Linux 上引擎补丁与 asar 注入逻辑通用（文件替换无需等待，POSIX 语义），未做系统级验证。补丁按代码形状匹配，版本不符时拒绝改动而非乱改。
 
 ## 目录结构
 
@@ -98,7 +105,7 @@ zcode-auto-compact/       插件本体
   hooks/autocompact.py        主逻辑：引擎补丁/配置/自更新/CLI
   hooks/asar_inject.py        app.asar 注入器（重打包/校验/待收尾）
   hooks/inject-acc.cjs        主进程 loader（配置读写 + 注入渲染层）
-  hooks/inject-renderer.js    弹窗滑块（版本守卫热更新 + 诊断探针）
+  hooks/inject-renderer.js    弹窗双滑钮（版本守卫热更新 + 注入日志）
   hooks/settings_dialog.py    Tk 设置窗口
   commands/compact-settings.md
 dist/                       分发 zip
