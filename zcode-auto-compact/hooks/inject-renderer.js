@@ -5,7 +5,7 @@
  * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 12;
+  var VER = 13;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
@@ -171,7 +171,7 @@
     el.textContent = text;
     return el;
   }
-  function headerValue() { return P + "% → " + H + "%"; }
+  function headerValue() { return P + "% - " + H + "%"; }
   function buildHeader(card) {
     var nat = nativeHeader(card);
     if (nat) {
