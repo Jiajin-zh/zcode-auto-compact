@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -237,6 +238,41 @@ def engine_path(cfg):
     return cli[1] if cli else None
 
 
+def _asar_package_version(asar_path):
+    """从 app.asar 头里的 package.json 读宿主版本（只读头部，不扫整个文件）。"""
+    try:
+        with open(asar_path, "rb") as f:
+            a, b, c, d = struct.unpack("<4I", f.read(16))
+            if a != 4:
+                return None
+            header = json.loads(f.read(d))
+            node = (header.get("files") or {}).get("package.json")
+            if not isinstance(node, dict) or "size" not in node:
+                return None
+            f.seek(8 + b + int(node["offset"]))
+            pkg = json.loads(f.read(node["size"]).decode("utf-8"))
+            return str(pkg.get("version") or "").strip() or None
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+
+
+def zcode_version(cfg=None):
+    """识别宿主版本：环境变量 > 本机 app.asar 的 package.json > 远程 Server 的 current.json。"""
+    v = str(os.environ.get("ZCODE_APP_VERSION") or "").strip()
+    if v:
+        return v
+    try:
+        cli = locate_zcode_cli(cfg or load_config())
+        if cli:
+            v = _asar_package_version(cli[1].parent.parent / "app.asar")
+            if v:
+                return v
+    except Exception:
+        pass
+    cur = _read_json(HOME / ".zcode" / "server" / "current.json") or {}
+    return str(cur.get("appVersion") or "").strip() or None
+
+
 def run_cli(args, timeout=40):
     exe, entry = locate_zcode_cli(load_config())
     env = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
@@ -277,7 +313,7 @@ GATE_RE = re.compile(
     rb"if\((?P<r>[\w$]+)\.shouldCompact&&(?P<o>[\w$]+)\.modelStepIndex>0\)\{"
     rb"let __accH=.*?return \"skipped\"\}", re.S)
 RPTCALL_RE = re.compile(
-    rb"(?P<r>[\w$]+)=rPt\(\{messages:[\w$]+,config:[\w$]+,"
+    rb"(?P<r>[\w$]+)=[\w$]+\(\{messages:[\w$]+,config:[\w$]+,"
     rb"consecutiveFailures:this\.autoCompactConsecutiveFailures,tokenOverride:[\w$]+,"
     rb"hasEnoughHistory:[\w$]+\([\w$]+\)\}\);")
 VCI_SIG_RE = re.compile(
@@ -391,6 +427,7 @@ def apply_patch(percent, cfg=None):
     _write_json(DATA_DIR / "engine-patch.json", {
         "time": time.time(), "percent": percent, "path": str(path),
         "zcodeBuild": os.environ.get("ZCODE_APP_VERSION"),
+        "zcodeVersion": zcode_version(cfg or load_config()),
         "cleanSha256": clean_sha, "patchedSha256": hashlib.sha256(new).hexdigest(),
         "windowSha256": _verify_window(data, m), "gate": True,
         "names": {k: v.decode() for k, v in names.items()}, "windowDefault": wname.decode()})
@@ -477,6 +514,7 @@ def engine_info(cfg=None):
     info["state"] = state
     info["hardPercent"] = cfg.get("hardCompactPercent")
     info["timing"] = cfg.get("compactTiming")
+    info["zcodeVersion"] = zcode_version(cfg)
     if state == "patched":
         info["percent"] = int(m.group("p"))
         info["gate"] = len(_gates(data)) == 1

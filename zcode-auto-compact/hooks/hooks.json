@@ -6,7 +6,7 @@
           {
             "type": "command",
             "shell": true,
-            "command": "python3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || python \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || py -3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update",
+            "command": "python3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || python \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || python \"${CLAUDE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update || py -3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" self-update",
             "timeoutMs": 45000,
             "statusMessage": "zcode-auto-compact: 检查插件更新…",
             "onError": "allow"
@@ -14,7 +14,7 @@
           {
             "type": "command",
             "shell": true,
-            "command": "python3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || python \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || py -3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch",
+            "command": "python3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || python \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || python \"${CLAUDE_PLUGIN_ROOT}/hooks/autocompact.py\" patch || py -3 \"${ZCODE_PLUGIN_ROOT}/hooks/autocompact.py\" patch",
             "timeoutMs": 20000,
             "statusMessage": "zcode-auto-compact: 确保自动压缩阈值补丁在位…",
             "onError": "allow"

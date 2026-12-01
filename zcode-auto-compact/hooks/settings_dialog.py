@@ -39,7 +39,7 @@ def engine_text(info):
         if info.get("heartbeatAt"):
             how = "，改阈值即时生效" if info.get("runtimeRead") else "，改阈值需重启 ZCode 才生效"
             return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%）{}".format(
-                info.get("zcodeBuild") or "?", fmt_time(info["heartbeatAt"]),
+                info.get("zcodeVersion") or info.get("zcodeBuild") or "?", fmt_time(info["heartbeatAt"]),
                 info.get("percent"), info.get("hardPercent"), how), OK)
         return "引擎补丁：已写入（软 {}% / 硬 {}%），完全重启 ZCode 后生效".format(
             info.get("percent"), info.get("hardPercent")), WARN

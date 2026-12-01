@@ -1,6 +1,6 @@
 {
   "name": "zcode-auto-compact",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "description": "Makes ZCode's built-in auto-compact trigger at configurable soft/hard thresholds (default 30% at turn start, 40% mid-turn) instead of the engine default. Implemented as a reversible patch to two places in resources/glm/zcode.cjs (getAutoCompactThreshold and the autoCompactIfNeeded decision point); nothing else in the engine is touched and no text is injected into the model context. The context-usage popup gets a two-handle slider (soft/hard with the defer band between them). Includes a settings dialog (/compact-settings), engine restore, and self-update through the official zcode CLI. Also supports remote SSH workspaces by patching the ZCode Server release engine on the remote host.",
   "description_i18n": {
     "zh-CN": "让 ZCode 自带的自动压缩按软/硬两档阈值触发（默认轮次开始 30%、任务中 40%），而不是引擎默认的高阈值。实现为引擎 resources/glm/zcode.cjs 中两处的可还原补丁（getAutoCompactThreshold 与 autoCompactIfNeeded 的判定点），不改引擎其它内容，也不往模型上下文注入任何文字。上下文容量弹窗里有两个滑钮（软/硬阈值，中间为任务中不打断的区间）。带设置弹窗（/compact-settings）、引擎还原，以及经官方 zcode CLI 的自动更新。远程 SSH 会话可装到 ZCode Server 一侧，补丁打在远端 release 的 runtime/zcode.cjs。"
