@@ -5,11 +5,12 @@
 <!-- TODO: 补一张最终版弹窗截图到 docs/ 并取消注释：<p><img src="docs/popup.png" width="360"/></p> -->
 
 ```
-软阈值（每轮开始）= 窗口 × 30%；硬阈值（任务中）= 窗口 × 40%；都不晚于 ZCode 原生阈值
+软阈值（每轮开始 / 任务结束）= 窗口 × 30%；硬阈值（任务中）= 窗口 × 40%；都不晚于 ZCode 原生阈值
 ```
 
 默认 30/40：1M 窗口在每轮开始时用到约 300K 就先压；任务进行中要涨到 400K 才压，
-避免在工具调用中间突兀地打断。原生默认要到 ~90% 以上才压。
+避免在工具调用中间突兀地打断；任务正常结束时如果已到 300K，会立刻压掉，下一轮不必等。
+原生默认要到 ~90% 以上才压。
 
 ## 功能一览
 
@@ -17,6 +18,7 @@
 | --- | --- |
 | 弹窗内双滑钮 | 悬停输入框旁的上下文用量指示器（圆环/百分比）→ 弹窗顶部「自动压缩阈值」两个滑钮：左=轮次开始软阈值，右=任务中硬阈值，中间半透明带子就是「任务中不打断」的区间；拖动停顿 250ms 即写入 |
 | 两档时机 | 每轮开始按软阈值压（上一轮工具链已收尾）；任务进行中要涨到硬阈值才压（安全阀，防撞模型硬窗口）。可切回旧的「每步都按软阈值」 |
+| 任务结束压缩 | 任务正常结束（模型已给出最终回复、没有待执行的工具调用）时再按软阈值判一次：用量够就先压，下一轮开始不必等压缩。默认开，设置窗口或 `--turn-end off` 可关 |
 | 远程会话 | 远程 SSH 工作区跑在 ZCode Server 上，压缩由远端引擎判定。在远端安装本插件后，SessionStart 会把同一补丁打到 `~/.zcode/server/releases/<版本>/runtime/zcode.cjs`，Server 升级后自动重打（重打后下一次 agent 启动生效）。本机滑钮只写本机设置；远程阈值改远端的 `~/.zcode/zcode-auto-compact/config.json` |
 | 即时生效 | 运行中的引擎**每次判定压缩时实时重读配置**——改完当前会话与所有会话立即按新阈值，无需重启 |
 | 设置窗口 | `/compact-settings` 打开；`/compact-settings 30 40` 直接设；双击插件目录 `settings.cmd` 秒开（不经过模型） |
@@ -29,7 +31,7 @@
 
 | 改动 | 范围 | 还原 |
 | --- | --- | --- |
-| 引擎 `resources/glm/zcode.cjs` | 两处：`getAutoCompactThreshold`（软阈值，约 82 → 1.2K 字节）+ `autoCompactIfNeeded` 的 rPt 判定点（时机 gate，约 0.6K 字节）；阈值取 `min(原生阈值, 窗口×软阈值百分比)`，gate 在任务中途按硬阈值跳过。窗口用 ZCode 自己解析的模型设置 | `restore-engine`：两处都按原文形状精确回退 + 目标函数及紧邻上下文的 SHA256 校验（1.0.2 起，不受同文件里其它补丁影响） |
+| 引擎 `resources/glm/zcode.cjs` | 三处：`getAutoCompactThreshold`（软阈值，约 82 → 1.2K 字节）+ `autoCompactIfNeeded` 的 rPt 判定点（时机 gate，约 0.6K 字节）+ agent 主循环正常结束的 `break` 前（任务结束判定，约 0.8K 字节）；阈值取 `min(原生阈值, 窗口×软阈值百分比)`，gate 在任务中途按硬阈值跳过，结束判定用 `modelStepIndex=0` 走软阈值。窗口用 ZCode 自己解析的模型设置 | `restore-engine`：三处都按原文形状精确回退 + 目标函数及紧邻上下文的 SHA256 校验（1.0.2 起，不受同文件里其它补丁影响）；结束判定按块首尾精确匹配后整块移除 |
 | `app.asar` | 主入口 `out/main/index.js` **尾部一行** dynamic import（141 字节），其余 31963 个文件逐字节不变，入口经语法检查后才写入 | `restore-asar`：剥离注入行后逐字节还原 |
 | 滑钮 UI | 主进程 loader 只做三件事：挂两个滑钮、经主进程读写配置、记日志；全部 try/catch，任何异常不影响 ZCode | 删除 `~/.zcode/zcode-auto-compact/inject-renderer.js`，重启后消失 |
 
@@ -56,9 +58,10 @@
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `autoCompactPercent` | `30` | 软阈值：每轮开始时，用量达到模型上下文窗口的该百分比就先压（10–95） |
+| `autoCompactPercent` | `30` | 软阈值：每轮开始 / 任务正常结束时，用量达到模型上下文窗口的该百分比就先压（10–95） |
 | `hardCompactPercent` | `40` | 硬阈值：任务进行中涨到该百分比才压（10–95，且不低于软阈值） |
-| `compactTiming` | `turn` | `turn`=轮次开始用软阈值、任务中用硬阈值；`step`=每步都用软阈值（旧行为） |
+| `compactTiming` | `turn` | `turn`=轮次开始/任务结束用软阈值、任务中用硬阈值；`step`=每步都用软阈值（旧行为） |
+| `compactAtTurnEnd` | `true` | 任务正常结束时再按软阈值判一次（`false`：只在下一轮开始压） |
 | `patchEnabled` | `true` | 引擎补丁开关（`restore-engine` 会置 `false`） |
 | `asarInject` | `true` | 弹窗滑钮注入开关（`restore-asar` 会置 `false`） |
 | `autoUpdate` | `true` | 自动更新开关 |
@@ -69,9 +72,9 @@
 ## 命令速查
 
 ```bash
-python hooks/autocompact.py config [--percent N] [--hard N] [--timing turn|step] [--patch on|off] [--auto-update on|off] [--reset]
+python hooks/autocompact.py config [--percent N] [--hard N] [--timing turn|step] [--turn-end on|off] [--patch on|off] [--auto-update on|off] [--reset]
 python hooks/autocompact.py inject          # 确保弹窗滑钮注入在位（幂等）
-python hooks/autocompact.py restore-engine  # 两处引擎改动都还原为原文
+python hooks/autocompact.py restore-engine  # 三处引擎改动都还原为原文
 python hooks/autocompact.py restore-asar    # 剥离 app.asar 注入行
 python hooks/autocompact.py self-update --force   # 立即检查并安装更新
 ```
@@ -79,8 +82,8 @@ python hooks/autocompact.py self-update --force   # 立即检查并安装更新
 ## 常见问题
 
 - **为什么首次要完全重启？** 引擎与 app.asar 只在进程启动时加载；首次打补丁/注入后需重启一次。之后**改阈值全程热生效**（引擎每次判定重读配置）。
-- **为什么到了软阈值却不一定马上压？** 软阈值只在**每轮开始时**判定；任务进行中要涨到硬阈值才压。这样不会在 agent 连续调工具的中途突然停下做摘要；长任务仍由硬阈值兜底，避免撞模型硬窗口。
-- **什么时候压最合适？** 轮次边界（你发消息、模型还没回复）是最自然的节点：上一轮工具链已收尾，摘要不会切断正在进行的任务，你本来也在等回复。任务中间只在接近硬阈值时压，属于安全阀。
+- **为什么到了软阈值却不一定马上压？** 任务进行中要涨到硬阈值才压，避免在 agent 连续调工具的中途突然停下做摘要；任务**正常结束**后会立刻按软阈值补一次判定（1.2.0 起，默认开），所以长任务收尾时就会压，不用等下一轮。只有任务被取消/出错结束时不会补判，留给下一次轮次开始。
+- **什么时候压最合适？** 轮次边界（你发消息、模型还没回复）和任务刚结束（回复已给出、工具链已收尾）都是安全节点；1.2.0 起任务结束就压，下一轮一般不用再等。任务中间只在接近硬阈值时压，属于安全阀。
 - **滑动后多久生效？** 停顿 250ms 落盘，下一次模型请求的压缩判定即按新值；所有窗口的两个滑钮即时同步。
 - **支持哪些模型？** 窗口按 ZCode 模型设置解析（如 GLM 1M、DeepSeek 1M）；百分比相对当前会话模型的窗口计算。
 - **ZCode 升级后会失效吗？** 引擎/asar 会被换新，下个会话自动重打；若新版代码形状改变则拒绝改动（fail-safe），设置窗口会显示状态。

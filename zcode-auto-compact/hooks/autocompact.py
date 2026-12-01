@@ -2,14 +2,15 @@
 # -*- coding: utf-8 -*-
 """zcode-auto-compact：让 ZCode 自带的自动压缩按设定的百分比触发。
 
-原理：ZCode 引擎（resources/glm/zcode.cjs）里有两处决定「什么时候自动压缩」：
+原理：ZCode 引擎（resources/glm/zcode.cjs）里决定「什么时候自动压缩」的地方：
   getAutoCompactThreshold   用量达到多少才压（软阈值）
   autoCompactIfNeeded       每个模型步开始时做判定（这里加时机 gate）
-本工具改这两处：软阈值取
+  agent 主循环的结束点      任务正常结束时再判一次（任务结束自动压缩）
+本工具改这三处：软阈值取
     min(原生阈值, 模型上下文窗口 × autoCompactPercent / 100)
-时机上，每轮开始时用软阈值；任务中间要涨到 hardCompactPercent 才压，避免在
-agent 连续调工具的中途突兀地打断。两处都在每次调用时读取用户设置（读不到就用
-补丁里的默认值）。引擎其它字节不动，可按原文精确还原。
+时机上，每轮开始和任务正常结束时用软阈值；任务中间要涨到 hardCompactPercent
+才压，避免在 agent 连续调工具的中途突兀地打断。三处都在每次调用时读取用户
+设置（读不到就用补丁里的默认值）。引擎其它字节不动，可按原文精确还原。
 
 用法：
     autocompact.py patch                  SessionStart：确保引擎补丁在位（ZCode 升级后自动重打）
@@ -19,8 +20,8 @@ agent 连续调工具的中途突兀地打断。两处都在每次调用时读�
     autocompact.py restore-engine         把引擎函数还原为原文，并停止自动打补丁
 
 原则：
-- 除 getAutoCompactThreshold 和 autoCompactIfNeeded 这两处外不改引擎任何内容；
-  补丁内的文件读写全部包在 try/catch 里，最坏情况是回到补丁里的默认值。
+- 除 getAutoCompactThreshold、autoCompactIfNeeded 和主循环结束点这三处外不改引擎
+  任何内容；补丁内的文件读写全部包在 try/catch 里，最坏情况是回到补丁里的默认值。
 - hook 模式任何异常都静默吞掉并以 0 退出，诊断一律走 stderr。
 - 唯一会改动宿主状态的另一处是 self-update，只走宿主自带的
   `zcode plugins marketplace update` / `zcode plugins update` 官方命令。
@@ -54,9 +55,10 @@ PLUGINS_DIR = HOME / ".zcode" / "cli" / "plugins"
 ZCODE_CJS = Path("resources") / "glm" / "zcode.cjs"
 
 DEFAULTS = {
-    "autoCompactPercent": 30,         # 软阈值：每轮开始时，用量达到窗口的该百分比就先压缩
+    "autoCompactPercent": 30,         # 软阈值：每轮开始 / 任务结束时，用量达到窗口的该百分比就先压缩
     "hardCompactPercent": 40,         # 硬阈值：任务中途涨到该百分比才压（不低于软阈值）
-    "compactTiming": "turn",          # turn=轮次开始用软阈值、任务中用硬阈值；step=每步都用软阈值（旧行为）
+    "compactTiming": "turn",          # turn=轮次开始/任务结束用软阈值、任务中用硬阈值；step=每步都用软阈值（旧行为）
+    "compactAtTurnEnd": True,         # 任务正常结束时再判一次软阈值（False：只在下一轮开始压）
     "patchEnabled": True,             # False：不打补丁（「还原引擎」会置为 False）
     "asarInject": True,               # False：不往 app.asar 注入弹窗滑块（「还原 asar」会置为 False）
     "autoUpdate": True,               # 新会话启动时自动检查并安装插件更新
@@ -73,6 +75,7 @@ CONFIG_OPTS = {
     "--percent": ("autoCompactPercent", int),
     "--hard": ("hardCompactPercent", int),
     "--timing": ("compactTiming", str),
+    "--turn-end": ("compactAtTurnEnd", bool),
     "--patch": ("patchEnabled", bool),
     "--interval": ("autoUpdateIntervalMinutes", int),
     "--auto-update": ("autoUpdate", bool),
@@ -145,6 +148,7 @@ def sanitize(cfg):
     if out["hardCompactPercent"] < out["autoCompactPercent"]:   # 硬阈值不能低于软阈值
         out["hardCompactPercent"] = out["autoCompactPercent"]
     out["compactTiming"] = cfg.get("compactTiming") if cfg.get("compactTiming") in ("turn", "step") else "turn"
+    out["compactAtTurnEnd"] = cfg.get("compactAtTurnEnd", True) is not False
     out["patchEnabled"] = cfg.get("patchEnabled", True) is not False
     out["asarInject"] = cfg.get("asarInject", True) is not False
     out["autoUpdate"] = cfg.get("autoUpdate", True) is not False
@@ -357,6 +361,98 @@ def _insert_gate(data):
     return data[:call.end()] + gate + data[call.end():], ""
 
 
+# ---- 任务结束自动压缩（第三处补丁点） ----
+# agent 主循环正常结束时（模型已给出最终回复、没有待执行的工具调用），在 break 之前再按
+# 软阈值判一次：用量够就先压，下一轮开始就不用等压缩。判定复用 autoCompactIfNeeded
+# （modelStepIndex=0 即不触发任务中 gate）；参数名都从同一函数里的既有调用点按形状捕获。
+TURNEND_ANCHOR_RE = re.compile(
+    rb'await (?P<cdi>[\w$]+)\.call\(this,(?P<st>[\w$]+),\{[^{}]*\}\)==="break"\)break')
+TURNEND_TRACK_RE = re.compile(
+    rb'let (?P<tv>[\w$]+)=(?P<edt>[\w$]+)\((?P<st>[\w$]+)\.compactTracking\),'
+    rb'(?P<rv>[\w$]+)=await this\.autoCompactIfNeeded\(')
+TURNEND_COMPACTED_RE = re.compile(
+    rb'(?P<rv>[\w$]+)==="compacted"&&\((?P<adt>[\w$]+)\((?P<st>[\w$]+),(?P<tv>[\w$]+)\),'
+    rb'(?P<rdt>[\w$]+)\((?P<st2>[\w$]+)\)\)')
+TURNEND_ENUM_RE = re.compile(rb'compactReason:(?P<ik>[\w$]+)\.ContextLimit,modelStepIndex:')
+TURNEND_PHASE_RE = re.compile(rb'(?P<ok>[\w$]+)\.PreRequest:(?P=ok)\.MidTurn')
+TURNEND_PREFIX = (
+    b'{try{let __accR=typeof require=="function"?require:process.mainModule&&'
+    b'process.mainModule.require.bind(process.mainModule),__accOn=!0,__accCfg=null;'
+    b'if(__accR)try{__accCfg=JSON.parse(__accR("fs").readFileSync(__accR("os").homedir()+"/'
+    + CFG_REL.encode() + b'","utf8"))}catch(__accX){}'
+    b'if(__accCfg&&__accCfg.compactAtTurnEnd===false)__accOn=!1;if(__accOn)try{')
+TURNEND_SUFFIX = b'}catch(__accE){}}catch(__accE){}break}'
+TURNEND_RE = re.compile(re.escape(TURNEND_PREFIX) + rb".*?" + re.escape(TURNEND_SUFFIX), re.S)
+
+
+def _turn_end_bytes(names):
+    """生成任务结束判定块。names 为捕获到的压缩后变量名（str 或 bytes）。"""
+    def b(x):
+        return x.encode() if isinstance(x, str) else x
+    st, edt, adt, rdt, ik, ok = (b(names[k]) for k in ("st", "edt", "adt", "rdt", "ik", "ok"))
+    body = (
+        b"let __accQ=" + edt + b"(" + st + b".compactTracking),__accV=await this.autoCompactIfNeeded("
+        + st + b".turnTraceContext," + st + b".events," + st + b".turnAbortSignal,{"
+        + b"getAgentListingTools:()=>this.getTools(" + st + b".model),compactReason:" + ik
+        + b".ContextLimit,modelStepIndex:0,phase:" + ok + b".PreRequest,rapidRefill:__accQ,model:"
+        + st + b".model,turnRequestState:" + st + b".turnRequestState,getContinuationTools:()=>this.getTools("
+        + st + b'.model)});__accV==="compacted"&&(' + adt + b"(" + st + b",__accQ)," + rdt + b"(" + st + b"))")
+    return TURNEND_PREFIX + body + TURNEND_SUFFIX
+
+
+def _turn_end_blocks(data):
+    return list(TURNEND_RE.finditer(data))
+
+
+def _turn_end_names(data):
+    """从主循环里的既有调用点捕获名字；返回 (names, 错误)。"""
+    m = TURNEND_ANCHOR_RE.search(data)
+    if not m:
+        return None, "找不到 agent 主循环的结束点（ZCode 升级后代码有变），未改动"
+    st = m.group("st")
+    t = TURNEND_TRACK_RE.search(data)
+    if not t or t.group("st") != st:
+        return None, "找不到任务循环里的 autoCompactIfNeeded 调用点，未改动"
+    c = TURNEND_COMPACTED_RE.search(data)
+    if not c or c.group("st") != st or c.group("tv") != t.group("tv"):
+        return None, "找不到任务循环里的压缩记录点，未改动"
+    e = TURNEND_ENUM_RE.search(data)
+    p = TURNEND_PHASE_RE.search(data)
+    if not e or not p:
+        return None, "找不到压缩原因/阶段枚举，未改动"
+    return {k: v.decode() for k, v in {
+        "st": st, "edt": t.group("edt"), "adt": c.group("adt"), "rdt": c.group("rdt"),
+        "ik": e.group("ik"), "ok": p.group("ok")}.items()}, ""
+
+
+def _insert_turn_end(data):
+    """插入任务结束判定；返回 (新数据, 错误)。已存在则原样返回。"""
+    blocks = _turn_end_blocks(data)
+    if len(blocks) > 1:
+        return None, "引擎里出现多处任务结束判定，未改动"
+    if blocks:
+        return data, ""
+    names, err = _turn_end_names(data)
+    if err:
+        return None, err
+    m = TURNEND_ANCHOR_RE.search(data)
+    pos = m.end() - len(b"break")   # 把 if(…==="break")break 末尾的 break 包进新块里
+    if data[pos:pos + len(b"break")] != b"break":
+        return None, "主循环结束点形状异常，未改动"
+    return data[:pos] + _turn_end_bytes(names) + data[pos + len(b"break"):], ""
+
+
+def _remove_turn_end(data):
+    """移除任务结束判定；返回 (新数据, 错误)。"""
+    blocks = _turn_end_blocks(data)
+    if len(blocks) > 1:
+        return None, "引擎里出现多处任务结束判定，未改动"
+    if not blocks:
+        return data, ""
+    b = blocks[0]
+    return data[:b.start()] + b"break" + data[b.end():], ""
+
+
 def inspect(data):
     """返回 (状态, 匹配对象)：patched=本插件补丁在位；clean=原文；foreign=被别的补丁改过。"""
     mine = list(FN_PATCHED.finditer(data))
@@ -384,18 +480,24 @@ def _atomic_write(path, data):
 
 
 def apply_patch(percent, cfg=None):
-    """确保引擎带着指定软阈值和时机 gate；返回状态字典。"""
+    """确保引擎带着指定软阈值、时机 gate（任务结束判定按设置增删）；返回状态字典。"""
+    cfg = cfg or load_config()
     percent = int(_num(percent, PCT_MIN, PCT_MAX, DEFAULTS["autoCompactPercent"]))
-    path = engine_path(cfg or load_config())
+    want_turn_end = bool(cfg.get("compactAtTurnEnd", True))
+    path = engine_path(cfg)
     if not path or not path.is_file():
         return {"state": "missing", "error": "找不到 ZCode 引擎文件"}
     data = path.read_bytes()
     if len(_gates(data)) > 1:
         return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
+    if len(_turn_end_blocks(data)) > 1:
+        return {"state": "error", "error": "引擎里出现多处任务结束判定，未改动", "path": str(path)}
     state, m = inspect(data)
-    if state == "patched" and int(m.group("p")) == percent and len(_gates(data)) == 1:
-        return {"state": "patched", "percent": percent, "changed": False, "path": str(path)}
-    if state == "patched":   # 百分比变了，或缺 gate：先还原原文，再按新值重打
+    if (state == "patched" and int(m.group("p")) == percent and len(_gates(data)) == 1
+            and len(_turn_end_blocks(data)) == (1 if want_turn_end else 0)):
+        return {"state": "patched", "percent": percent, "changed": False, "path": str(path),
+                "turnEnd": want_turn_end}
+    if state == "patched":   # 百分比变了，或缺 gate / 任务结束判定：先还原函数原文，再按新值重打
         data = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
         state, m = inspect(data)
     if state != "clean":
@@ -410,8 +512,15 @@ def apply_patch(percent, cfg=None):
     new, gate_err = _insert_gate(new)
     if gate_err:
         return {"state": "error", "error": gate_err, "path": str(path)}
-    if inspect(new)[0] != "patched" or len(_gates(new)) != 1:
-        return {"state": "error", "error": "时机 gate 自检失败，未改动", "path": str(path)}
+    if want_turn_end:
+        new, te_err = _insert_turn_end(new)
+    else:
+        new, te_err = _remove_turn_end(new)
+    if te_err:
+        return {"state": "error", "error": te_err, "path": str(path)}
+    if (inspect(new)[0] != "patched" or len(_gates(new)) != 1
+            or len(_turn_end_blocks(new)) != (1 if want_turn_end else 0)):
+        return {"state": "error", "error": "补丁自检失败，未改动", "path": str(path)}
     clean_sha = hashlib.sha256(data).hexdigest()
     try:   # 原版备份：还原不依赖它（按原文形状精确回退），仅作保险
         bak = DATA_DIR / "engine-backup" / ("zcode.cjs." + clean_sha[:16])
@@ -427,12 +536,12 @@ def apply_patch(percent, cfg=None):
     _write_json(DATA_DIR / "engine-patch.json", {
         "time": time.time(), "percent": percent, "path": str(path),
         "zcodeBuild": os.environ.get("ZCODE_APP_VERSION"),
-        "zcodeVersion": zcode_version(cfg or load_config()),
+        "zcodeVersion": zcode_version(cfg),
         "cleanSha256": clean_sha, "patchedSha256": hashlib.sha256(new).hexdigest(),
-        "windowSha256": _verify_window(data, m), "gate": True,
+        "windowSha256": _verify_window(data, m), "gate": True, "turnEnd": want_turn_end,
         "names": {k: v.decode() for k, v in names.items()}, "windowDefault": wname.decode()})
     return {"state": "patched", "percent": percent, "changed": True, "path": str(path),
-            "cleanSha256": clean_sha}
+            "cleanSha256": clean_sha, "turnEnd": want_turn_end}
 
 
 def _verify_window(data, m):
@@ -455,7 +564,7 @@ def _verify_restore(clean, rec):
 
 
 def restore_engine(cfg=None):
-    """把引擎的两处改动（软阈值函数 + 时机 gate）还原为原文。"""
+    """把引擎的三处改动（软阈值函数 + 时机 gate + 任务结束判定）还原为原文。"""
     path = engine_path(cfg or load_config())
     if not path or not path.is_file():
         return {"state": "missing", "error": "找不到 ZCode 引擎文件"}
@@ -463,11 +572,17 @@ def restore_engine(cfg=None):
     gates = _gates(data)
     if len(gates) > 1:
         return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
+    if len(_turn_end_blocks(data)) > 1:
+        return {"state": "error", "error": "引擎里出现多处任务结束判定，未改动", "path": str(path)}
+    changed = bool(gates or _turn_end_blocks(data))
     if gates:
         data = data[:gates[0].start()] + data[gates[0].end():]
+    data, te_err = _remove_turn_end(data)
+    if te_err:
+        return {"state": "error", "error": te_err, "path": str(path)}
     state, m = inspect(data)
     if state == "clean":
-        if gates:   # 只有 gate，没有阈值补丁
+        if changed:   # 只有 gate / 任务结束判定，没有阈值补丁
             try:
                 _atomic_write(path, data)
             except OSError as exc:
@@ -480,7 +595,7 @@ def restore_engine(cfg=None):
     if state != "patched":
         return {"state": state, "error": "引擎不是本插件打的补丁，未改动", "path": str(path)}
     clean = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
-    if inspect(clean)[0] != "clean" or _gates(clean):
+    if inspect(clean)[0] != "clean" or _gates(clean) or _turn_end_blocks(clean):
         return {"state": "error", "error": "还原结果自检失败，未改动", "path": str(path)}
     rec = _read_json(DATA_DIR / "engine-patch.json") or {}
     sha = hashlib.sha256(clean).hexdigest()
@@ -514,10 +629,12 @@ def engine_info(cfg=None):
     info["state"] = state
     info["hardPercent"] = cfg.get("hardCompactPercent")
     info["timing"] = cfg.get("compactTiming")
+    info["turnEndEnabled"] = bool(cfg.get("compactAtTurnEnd", True))
     info["zcodeVersion"] = zcode_version(cfg)
     if state == "patched":
         info["percent"] = int(m.group("p"))
         info["gate"] = len(_gates(data)) == 1
+        info["turnEnd"] = len(_turn_end_blocks(data)) == 1
     rec = _read_json(DATA_DIR / "engine-patch.json")
     if isinstance(rec, dict) and rec.get("time"):
         info.update({"appliedAt": rec["time"], "zcodeBuild": rec.get("zcodeBuild")})
@@ -759,15 +876,16 @@ def do_config(args):
             i += 1
     except (IndexError, ValueError) as exc:
         print(json.dumps({"error": str(exc), "usage": "config [--percent N] [--hard N] [--timing turn|step] "
-                            "[--patch on|off] [--interval N] [--auto-update on|off] [--reset]"}, ensure_ascii=False))
+                            "[--turn-end on|off] [--patch on|off] [--interval N] [--auto-update on|off] "
+                            "[--reset]"}, ensure_ascii=False))
         return 2
     if changes:
         save_user_config(changes)
     cfg = load_config()
     ensure_injection(cfg)   # 同步数据目录里的注入脚本（升级后仅改阈值也能换上新 UI）
     action = None
-    if ("autoCompactPercent" in changes or "patchEnabled" in changes) and cfg["patchEnabled"]:
-        action = apply_patch(cfg["autoCompactPercent"], cfg)   # 阈值变了：同步补丁
+    if ({"autoCompactPercent", "patchEnabled", "compactAtTurnEnd"} & set(changes)) and cfg["patchEnabled"]:
+        action = apply_patch(cfg["autoCompactPercent"], cfg)   # 阈值/开关变了：同步补丁
     elif changes.get("patchEnabled") is False:
         action = restore_engine(cfg)
     engine = engine_info(cfg)

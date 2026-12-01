@@ -18,7 +18,7 @@ import autocompact as cc
 BG, CARD, FG, MUTED, ACCENT, OK, WARN = ("#f5f6f8", "#ffffff", "#1f2329", "#646a73",
                                         "#3370ff", "#2a9d1f", "#d9660f")
 FONT = "Microsoft YaHei UI"
-EDITABLE = ("autoCompactPercent", "hardCompactPercent", "patchEnabled", "autoUpdate")
+EDITABLE = ("autoCompactPercent", "hardCompactPercent", "compactAtTurnEnd", "patchEnabled", "autoUpdate")
 
 
 def fmt_time(ts):
@@ -38,11 +38,12 @@ def engine_text(info):
             return "引擎补丁：旧版单阈值补丁在位（点「保存」升级为双阈值 + 时机 gate）", WARN
         if info.get("heartbeatAt"):
             how = "，改阈值即时生效" if info.get("runtimeRead") else "，改阈值需重启 ZCode 才生效"
-            return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%）{}".format(
+            return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%；任务结束压缩：{}）{}".format(
                 info.get("zcodeVersion") or info.get("zcodeBuild") or "?", fmt_time(info["heartbeatAt"]),
-                info.get("percent"), info.get("hardPercent"), how), OK)
-        return "引擎补丁：已写入（软 {}% / 硬 {}%），完全重启 ZCode 后生效".format(
-            info.get("percent"), info.get("hardPercent")), WARN
+                info.get("percent"), info.get("hardPercent"),
+                "开" if info.get("turnEnd") else "关", how), OK)
+        return "引擎补丁：已写入（软 {}% / 硬 {}%；任务结束压缩：{}），完全重启 ZCode 后生效".format(
+            info.get("percent"), info.get("hardPercent"), "开" if info.get("turnEnd") else "关"), WARN
     if state == "clean":
         return "引擎补丁：未打上（点「保存」即可打上）", WARN
     if state == "foreign":
@@ -111,19 +112,28 @@ def build(root, cfg, usage, runinfo):
     hint = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
     hint.grid(row=2, column=1, sticky="we", pady=(0, 10))
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="自动更新"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="任务结束自动压缩"
              ).grid(row=3, column=0, sticky="w", padx=(0, 18), pady=6)
+    f3 = tk.Frame(form, bg=BG)
+    f3.grid(row=3, column=1, sticky="we", pady=6)
+    te_var = tk.BooleanVar(value=bool(cfg["compactAtTurnEnd"]))
+    tk.Checkbutton(f3, variable=te_var, bg=BG, fg=FG, activebackground=BG, selectcolor=BG,
+                   font=(FONT, 9), text="任务正常结束后，用量达到软阈值就先压缩（不等下一轮开始）"
+                   ).pack(side="left")
+
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="自动更新"
+             ).grid(row=4, column=0, sticky="w", padx=(0, 18), pady=6)
     f2 = tk.Frame(form, bg=BG)
-    f2.grid(row=3, column=1, sticky="we", pady=6)
+    f2.grid(row=4, column=1, sticky="we", pady=6)
     au_var = tk.BooleanVar(value=bool(cfg["autoUpdate"]))
     tk.Checkbutton(f2, variable=au_var, bg=BG, fg=FG, activebackground=BG, selectcolor=BG,
                    font=(FONT, 9), text="发现新版本时自动安装（每个新会话检查一次，最多每小时一次）"
                    ).pack(side="left")
 
     eng = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
-    eng.grid(row=4, column=0, columnspan=2, sticky="we", pady=(14, 0))
+    eng.grid(row=5, column=0, columnspan=2, sticky="we", pady=(14, 0))
     asr = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
-    asr.grid(row=5, column=0, columnspan=2, sticky="we", pady=(6, 0))
+    asr.grid(row=6, column=0, columnspan=2, sticky="we", pady=(6, 0))
 
     status = tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 9), text=runinfo, anchor="w", wraplength=430,
                       justify="left")
@@ -141,7 +151,7 @@ def build(root, cfg, usage, runinfo):
         h = int(hard_var.get())
         pct_lab.config(text="{} %".format(p))
         hard_lab.config(text="{} %".format(h))
-        hint.config(text="每轮开始时按软阈值（{}%）判定；任务进行中要涨到硬阈值（{}%）才压。"
+        hint.config(text="每轮开始和任务正常结束时按软阈值（{}%）判定；任务进行中要涨到硬阈值（{}%）才压。"
                           "硬阈值低于软阈值时按软阈值处理；不打补丁时默认要到约 90% 以上才压缩。"
                           .format(p, h))
 
@@ -171,7 +181,7 @@ def build(root, cfg, usage, runinfo):
         p = int(pct_var.get())
         h = max(p, int(hard_var.get()))
         cc.save_user_config({"autoCompactPercent": p, "hardCompactPercent": h, "patchEnabled": True,
-                             "autoUpdate": bool(au_var.get())})
+                             "compactAtTurnEnd": bool(te_var.get()), "autoUpdate": bool(au_var.get())})
         res = cc.apply_patch(p)
         cc.ensure_injection()   # 同步数据目录里的注入脚本（升级后仅改阈值也能换上新 UI）
         info = cc.engine_info()
@@ -203,6 +213,7 @@ def build(root, cfg, usage, runinfo):
         new = cc.load_config()
         pct_var.set(new["autoCompactPercent"])
         hard_var.set(new["hardCompactPercent"])
+        te_var.set(bool(new["compactAtTurnEnd"]))
         au_var.set(bool(new["autoUpdate"]))
         on_scale()
         status.configure(text="已恢复默认值（点击「保存」后生效）", fg=MUTED)

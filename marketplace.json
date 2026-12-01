@@ -4,14 +4,14 @@
     {
       "name": "zcode-auto-compact",
       "source": "./zcode-auto-compact",
-      "version": "1.1.0",
-      "description": "Makes ZCode's built-in auto-compact trigger at configurable soft/hard thresholds (default 30% at turn start, 40% mid-turn). A reversible patch to two engine points plus a two-handle slider (soft/hard with the defer band between them) injected into the context-usage popup (one-line app.asar entry, reversible); nothing is injected into the model context. Settings dialog (/compact-settings), engine/asar restore and self-update via the official zcode CLI. For remote SSH workspaces it can also be installed on the ZCode Server host, patching that release's runtime/zcode.cjs and re-patching after Server upgrades.",
+      "version": "1.2.0",
+      "description": "Makes ZCode's built-in auto-compact trigger at configurable soft/hard thresholds (default 30% at turn start and turn end, 40% mid-turn). A reversible patch to three engine points plus a two-handle slider (soft/hard with the defer band between them) injected into the context-usage popup (one-line app.asar entry, reversible); nothing is injected into the model context. Settings dialog (/compact-settings), engine/asar restore and self-update via the official zcode CLI. For remote SSH workspaces it can also be installed on the ZCode Server host, patching that release's runtime/zcode.cjs and re-patching after Server upgrades.",
       "displayName": "ZCode Auto Compact",
       "displayName_i18n": {
         "zh-CN": "自动上下文压缩"
       },
       "description_i18n": {
-        "zh-CN": "自动上下文压缩：让 ZCode 自带的自动压缩按软/硬两档阈值触发（默认轮次开始 30%、任务中 40%）。给引擎两处打可还原补丁，并在上下文容量弹窗里注入两个滑钮（软/硬阈值，中间为任务中不打断的区间；app.asar 入口一行、可还原）；不往模型上下文注入文字。带设置弹窗（/compact-settings）、引擎/asar 还原与自动更新。远程 SSH 会话可装到 ZCode Server 一侧，补丁打在远端的 runtime/zcode.cjs，Server 升级后自动重打。"
+        "zh-CN": "自动上下文压缩：让 ZCode 自带的自动压缩按软/硬两档阈值触发（默认轮次开始/任务结束 30%、任务中 40%）。给引擎三处打可还原补丁（含任务正常结束时按软阈值补一次判定），并在上下文容量弹窗里注入两个滑钮（软/硬阈值，中间为任务中不打断的区间；app.asar 入口一行、可还原）；不往模型上下文注入文字。带设置弹窗（/compact-settings，可开关任务结束压缩）、引擎/asar 还原与自动更新。远程 SSH 会话可装到 ZCode Server 一侧，补丁打在远端的 runtime/zcode.cjs，Server 升级后自动重打。"
       },
       "category": "productivity"
     }

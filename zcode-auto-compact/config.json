@@ -2,6 +2,7 @@
   "autoCompactPercent": 30,
   "hardCompactPercent": 40,
   "compactTiming": "turn",
+  "compactAtTurnEnd": true,
   "patchEnabled": true,
   "autoUpdate": true,
   "autoUpdateIntervalMinutes": 60
