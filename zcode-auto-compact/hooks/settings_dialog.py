@@ -34,21 +34,138 @@ def engine_text(info):
         return "引擎补丁：已关闭，ZCode 按默认阈值压缩", MUTED
     state = info.get("state")
     if state == "patched":
-        if info.get("gate") is False:
-            return "引擎补丁：旧版单阈值补丁在位（点「保存」升级为双阈值 + 时机 gate）", WARN
+        if info.get("gate") is False or info.get("modelInfo") is False:
+            return "引擎补丁：旧版补丁在位（点「保存」升级为按模型 + 检查点 + 任务结束判定）", WARN
+        if info.get("loaded"):
+            return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%；任务中检查点：{}；任务结束压缩：{}；按模型覆盖 {} 个）"
+                    .format(info.get("zcodeVersion") or info.get("zcodeBuild") or "?",
+                            fmt_time(info["heartbeatAt"]), info.get("percent"), info.get("hardPercent"),
+                            "开" if info.get("checkpoint") else "关",
+                            "开" if info.get("turnEnd") else "关", info.get("modelThresholds") or 0), OK)
         if info.get("heartbeatAt"):
-            how = "，改阈值即时生效" if info.get("runtimeRead") else "，改阈值需重启 ZCode 才生效"
-            return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%；任务结束压缩：{}）{}".format(
-                info.get("zcodeVersion") or info.get("zcodeBuild") or "?", fmt_time(info["heartbeatAt"]),
-                info.get("percent"), info.get("hardPercent"),
-                "开" if info.get("turnEnd") else "关", how), OK)
-        return "引擎补丁：已写入（软 {}% / 硬 {}%；任务结束压缩：{}），完全重启 ZCode 后生效".format(
-            info.get("percent"), info.get("hardPercent"), "开" if info.get("turnEnd") else "关"), WARN
+            return ("引擎补丁：已写入，但当前 ZCode 引擎进程还是补丁前的（心跳 {} 早于补丁 {}）"
+                    "——托盘退出重开 ZCode 后才生效".format(fmt_time(info["heartbeatAt"]),
+                                                            fmt_time(info.get("appliedAt"))), WARN)
+        return "引擎补丁：已写入（软 {}% / 硬 {}%），完全重启 ZCode 后生效".format(
+            info.get("percent"), info.get("hardPercent")), WARN
     if state == "clean":
         return "引擎补丁：未打上（点「保存」即可打上）", WARN
     if state == "foreign":
         return "引擎补丁：引擎里的目标函数不是原文形状（ZCode 升级后代码有变，或被其它补丁改过），本插件未改动它", WARN
     return "引擎补丁：找不到 ZCode 引擎文件", WARN
+
+
+def model_manager(parent, on_change):
+    """按模型覆盖阈值的小窗口。匹配串：modelId / providerId/modelId / 前缀*（忽略大小写）。"""
+    cfg = cc.load_config()
+    table = dict(cfg.get("modelThresholds") or {})
+    win = tk.Toplevel(parent)
+    win.title("按模型设置阈值")
+    win.configure(bg=BG)
+    win.resizable(False, False)
+    body = tk.Frame(win, bg=BG, padx=18, pady=14)
+    body.pack(fill="both", expand=True)
+    tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 8), justify="left", wraplength=430,
+             text="匹配顺序：provider/model 精确 → modelId 精确 → 前缀 *（如 glm-5.*）→ 全局。"
+                  "只填一项时，另一项沿用全局值。"
+             ).pack(anchor="w", pady=(0, 8))
+    lb = tk.Listbox(body, height=6, font=(FONT, 9), bg=CARD, fg=FG, activestyle="none",
+                    highlightthickness=1, highlightbackground="#dee0e3")
+    lb.pack(fill="both", expand=True)
+
+    def fmt(k, v):
+        return "{}    软 {} / 硬 {}".format(k, v.get("autoCompactPercent", "全局"), v.get("hardCompactPercent", "全局"))
+
+    def refresh():
+        lb.delete(0, "end")
+        for k in sorted(table):
+            lb.insert("end", fmt(k, table[k]))
+
+    refresh()
+    f = tk.Frame(body, bg=BG)
+    f.pack(fill="x", pady=(10, 0))
+    key_var, s_var, h_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+    tk.Label(f, bg=BG, fg=FG, font=(FONT, 9), text="模型").grid(row=0, column=0, sticky="w")
+    tk.Entry(f, textvariable=key_var, width=30, font=(FONT, 9)).grid(
+        row=0, column=1, columnspan=3, sticky="we", padx=(6, 0))
+    tk.Label(f, bg=BG, fg=FG, font=(FONT, 9), text="软%").grid(row=1, column=0, sticky="w", pady=(6, 0))
+    tk.Entry(f, textvariable=s_var, width=7, font=(FONT, 9)).grid(
+        row=1, column=1, sticky="w", padx=(6, 12), pady=(6, 0))
+    tk.Label(f, bg=BG, fg=FG, font=(FONT, 9), text="硬%").grid(row=1, column=2, sticky="w", pady=(6, 0))
+    tk.Entry(f, textvariable=h_var, width=7, font=(FONT, 9)).grid(
+        row=1, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
+    msg = tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 9), wraplength=430, justify="left")
+    msg.pack(fill="x", pady=(8, 0))
+
+    def select(_evt=None):
+        sel = lb.curselection()
+        if not sel:
+            return
+        k = sorted(table)[sel[0]]
+        key_var.set(k)
+        s_var.set(str(table[k].get("autoCompactPercent", "")))
+        h_var.set(str(table[k].get("hardCompactPercent", "")))
+
+    lb.bind("<<ListboxSelect>>", select)
+
+    def parse():
+        k = key_var.get().strip()
+        if not k:
+            raise ValueError("请先填模型匹配串")
+        entry = {}
+        for var, key in ((s_var, "autoCompactPercent"), (h_var, "hardCompactPercent")):
+            v = var.get().strip()
+            if not v:
+                continue
+            n = int(float(v))
+            if not (cc.PCT_MIN <= n <= cc.PCT_MAX):
+                raise ValueError("阈值须在 {}-{} 之间".format(cc.PCT_MIN, cc.PCT_MAX))
+            entry[key] = n
+        if not entry:
+            raise ValueError("软/硬至少填一个")
+        if (entry.get("autoCompactPercent") is not None and entry.get("hardCompactPercent") is not None
+                and entry["hardCompactPercent"] < entry["autoCompactPercent"]):
+            entry["hardCompactPercent"] = entry["autoCompactPercent"]
+        return k, entry
+
+    def save_table(text):
+        cc.save_user_config({"modelThresholds": table})
+        cfg2 = cc.load_config()
+        res = cc.apply_patch(cfg2["autoCompactPercent"], cfg2)
+        refresh()
+        on_change()
+        if res.get("error"):
+            msg.config(text="已保存，但引擎补丁未更新：{}".format(res["error"]), fg=WARN)
+        else:
+            msg.config(text=text, fg=MUTED)
+
+    def add():
+        try:
+            k, entry = parse()
+        except (ValueError, TypeError) as exc:
+            msg.config(text=str(exc), fg=WARN)
+            return
+        table[k] = entry
+        key_var.set("")
+        s_var.set("")
+        h_var.set("")
+        save_table("已保存：{}".format(k))
+
+    def delete():
+        sel = lb.curselection()
+        if not sel:
+            msg.config(text="先在列表里选中一行", fg=WARN)
+            return
+        k = sorted(table)[sel[0]]
+        table.pop(k, None)
+        save_table("已删除：{}".format(k))
+
+    btns = tk.Frame(body, bg=BG)
+    btns.pack(fill="x", pady=(8, 0))
+    ttk.Button(btns, text="添加 / 更新", command=add).pack(side="left")
+    ttk.Button(btns, text="删除选中", command=delete).pack(side="left", padx=(8, 0))
+    ttk.Button(btns, text="关闭", command=win.destroy).pack(side="right")
+    win.transient(parent)
 
 
 def build(root, cfg, usage, runinfo):
@@ -86,7 +203,7 @@ def build(root, cfg, usage, runinfo):
     form.pack(fill="x")
     form.columnconfigure(1, weight=1)
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="软阈值（轮次开始）"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="软阈值（轮次开始 / 找时机）"
              ).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=(4, 2))
     f0 = tk.Frame(form, bg=BG)
     f0.grid(row=0, column=1, sticky="we", pady=(4, 2))
@@ -98,7 +215,7 @@ def build(root, cfg, usage, runinfo):
     sc.pack(side="left")
     pct_lab.pack(side="left", padx=(10, 0))
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="硬阈值（任务中）"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="硬阈值（任务中必压）"
              ).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=(4, 2))
     f1 = tk.Frame(form, bg=BG)
     f1.grid(row=1, column=1, sticky="we", pady=(4, 2))
@@ -112,28 +229,42 @@ def build(root, cfg, usage, runinfo):
     hint = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
     hint.grid(row=2, column=1, sticky="we", pady=(0, 10))
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="任务结束自动压缩"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="按模型设置"
              ).grid(row=3, column=0, sticky="w", padx=(0, 18), pady=6)
     f3 = tk.Frame(form, bg=BG)
     f3.grid(row=3, column=1, sticky="we", pady=6)
+    mm_lab = tk.Label(f3, bg=BG, fg=MUTED, font=(FONT, 9))
+    mm_lab.pack(side="left")
     te_var = tk.BooleanVar(value=bool(cfg["compactAtTurnEnd"]))
-    tk.Checkbutton(f3, variable=te_var, bg=BG, fg=FG, activebackground=BG, selectcolor=BG,
+
+    def mm_refresh():
+        mm_lab.config(text="已覆盖 {} 个模型（未覆盖的用上面的全局值）"
+                           .format(len(cc.load_config().get("modelThresholds") or {})))
+
+    ttk.Button(f3, text="管理…", command=lambda: model_manager(root, mm_refresh)).pack(side="right")
+    mm_refresh()
+
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="任务结束自动压缩"
+             ).grid(row=4, column=0, sticky="w", padx=(0, 18), pady=6)
+    f4 = tk.Frame(form, bg=BG)
+    f4.grid(row=4, column=1, sticky="we", pady=6)
+    tk.Checkbutton(f4, variable=te_var, bg=BG, fg=FG, activebackground=BG, selectcolor=BG,
                    font=(FONT, 9), text="任务正常结束后，用量达到软阈值就先压缩（不等下一轮开始）"
                    ).pack(side="left")
 
     tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="自动更新"
-             ).grid(row=4, column=0, sticky="w", padx=(0, 18), pady=6)
+             ).grid(row=5, column=0, sticky="w", padx=(0, 18), pady=6)
     f2 = tk.Frame(form, bg=BG)
-    f2.grid(row=4, column=1, sticky="we", pady=6)
+    f2.grid(row=5, column=1, sticky="we", pady=6)
     au_var = tk.BooleanVar(value=bool(cfg["autoUpdate"]))
     tk.Checkbutton(f2, variable=au_var, bg=BG, fg=FG, activebackground=BG, selectcolor=BG,
                    font=(FONT, 9), text="发现新版本时自动安装（每个新会话检查一次，最多每小时一次）"
                    ).pack(side="left")
 
     eng = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
-    eng.grid(row=5, column=0, columnspan=2, sticky="we", pady=(14, 0))
+    eng.grid(row=6, column=0, columnspan=2, sticky="we", pady=(14, 0))
     asr = tk.Label(form, bg=BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w", wraplength=430)
-    asr.grid(row=6, column=0, columnspan=2, sticky="we", pady=(6, 0))
+    asr.grid(row=7, column=0, columnspan=2, sticky="we", pady=(6, 0))
 
     status = tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 9), text=runinfo, anchor="w", wraplength=430,
                       justify="left")
@@ -151,7 +282,9 @@ def build(root, cfg, usage, runinfo):
         h = int(hard_var.get())
         pct_lab.config(text="{} %".format(p))
         hard_lab.config(text="{} %".format(h))
-        hint.config(text="每轮开始和任务正常结束时按软阈值（{}%）判定；任务进行中要涨到硬阈值（{}%）才压。"
+        hint.config(text="每轮开始和任务正常结束时按软阈值（{}%）判定；任务进行中进入软阈值后，"
+                          "遇到自然检查点（助手有可见说明，或刚更新了任务清单）就压；涨到硬阈值（{}%）"
+                          "则在下一个步边界必压。整段任务都没遇到检查点，就在任务结束补判。"
                           "硬阈值低于软阈值时按软阈值处理；不打补丁时默认要到约 90% 以上才压缩。"
                           .format(p, h))
 

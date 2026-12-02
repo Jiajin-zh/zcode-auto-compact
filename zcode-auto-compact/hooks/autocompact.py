@@ -59,6 +59,7 @@ DEFAULTS = {
     "hardCompactPercent": 40,         # 硬阈值：任务中途涨到该百分比才压（不低于软阈值）
     "compactTiming": "turn",          # turn=轮次开始/任务结束用软阈值、任务中用硬阈值；step=每步都用软阈值（旧行为）
     "compactAtTurnEnd": True,         # 任务正常结束时再判一次软阈值（False：只在下一轮开始压）
+    "modelThresholds": {},            # 按模型覆盖：{"modelId|provider/model|前缀*": {软, 硬}}
     "patchEnabled": True,             # False：不打补丁（「还原引擎」会置为 False）
     "asarInject": True,               # False：不往 app.asar 注入弹窗滑块（「还原 asar」会置为 False）
     "autoUpdate": True,               # 新会话启动时自动检查并安装插件更新
@@ -95,7 +96,34 @@ FN_PATCHED = re.compile(
     rb".*?Math\.floor\(w\*p/100\)\)\}\}", re.S)
 # 宿主内置默认窗口常量（4.0.0：que=2e5,pZo=32e3,Uic=21e3,zic=.08,fZo=13e3；值 13e3 的须等于上面捕获的 d）
 WIN_DEFAULT = re.compile(rb"(?:(?P<w>[\w$]+)=2e5,[\w$]+=32e3,[\w$]+=21e3,[\w$]+=\.08,(?P<b>[\w$]+)=13e3,)")
+# 模型配置构造器 FCe(e,t)：返回值会传进 getAutoCompactThreshold/UPt。给它补上 modelId/providerId，
+# 阈值函数才能按模型选覆盖项（引擎原本只把窗口/输出上限放进这个对象）。
+FN_MODEL_CLEAN = re.compile(
+    rb"function (?P<f>[\w$]+)\((?P<a>[\w$]+),(?P<b>[\w$]+)\)\{return\{contextWindow:(?P=b)\.properties\.contextWindow,"
+    rb"\.\.\.(?P=a)\.config\.compact,maxOutputTokens:(?P<x>[\w$]+)\(\{modelMaxOutputTokens:(?P=b)\.optionSpecs\.maxOutputTokens\.max\}\),"
+    rb"modelContextBudgetStrategy:(?P=a)\.config\.modelContextBudgetStrategy\}\}")
+FN_MODEL_PATCHED = re.compile(
+    rb"function (?P<f>[\w$]+)\((?P<a>[\w$]+),(?P<b>[\w$]+)\)\{return\{contextWindow:(?P=b)\.properties\.contextWindow,"
+    rb"\.\.\.(?P=a)\.config\.compact,maxOutputTokens:(?P<x>[\w$]+)\(\{modelMaxOutputTokens:(?P=b)\.optionSpecs\.maxOutputTokens\.max\}\),"
+    rb"modelContextBudgetStrategy:(?P=a)\.config\.modelContextBudgetStrategy,modelId:(?P=b)\.modelId,"
+    rb"providerId:(?P=b)\.providerId\}\}")
 VERIFY_CONTEXT = 1024   # 还原校验时，目标函数两侧各带多少字节的上下文一起比对
+
+
+def _model_pick(model_expr):
+    """生成「按模型匹配覆盖项」的 JS 片段：结果放 __accO，配置对象须已在 __accC。
+    匹配顺序：providerId/modelId 或 modelId 精确（忽略大小写）→ 前缀 *（最长）→ *。"""
+    me = model_expr
+    return (
+        b"let __accM=__accC.modelThresholds,__accF=(String((" + me + b".providerId)||\"\")+\"/\"+"
+        b"String((" + me + b".modelId)||\"\")).toLowerCase(),__accN=String((" + me + b".modelId)||\"\").toLowerCase(),"
+        b"__accO=null;if(__accM&&typeof __accM==\"object\"){let __accKs=Object.keys(__accM),__accI=0,__accL,__accB=null,__accBL=-1;"
+        b"for(__accI=0;__accI<__accKs.length;__accI++){__accL=String(__accKs[__accI]).toLowerCase();"
+        b"if(__accL===__accF||__accL===__accN){__accO=__accM[__accKs[__accI]];break}}"
+        b"if(!__accO){for(__accI=0;__accI<__accKs.length;__accI++){__accL=String(__accKs[__accI]).toLowerCase();"
+        b"if(__accL.slice(-1)===\"*\"&&(__accN.indexOf(__accL.slice(0,-1))===0||__accF.indexOf(__accL.slice(0,-1))===0)"
+        b"&&__accL.length>__accBL){__accB=__accM[__accKs[__accI]];__accBL=__accL.length}}__accO=__accB}"
+        b"if(!__accO&&__accM[\"*\"])__accO=__accM[\"*\"]}")
 
 
 def log_err(msg):
@@ -139,6 +167,32 @@ def _merge(cfg, raw):
             cfg["autoCompactPercent"] = raw["thresholdPercent"]   # 兼容旧版键名
 
 
+def _model_thresholds(raw):
+    """规范化按模型覆盖表：键=modelId / providerId/modelId / 前缀*，值={"autoCompactPercent","hardCompactPercent"}。"""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, val in raw.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(val, dict):
+            continue
+        entry = {}
+        for k in ("autoCompactPercent", "hardCompactPercent"):
+            try:
+                n = int(float(val[k]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if PCT_MIN <= n <= PCT_MAX:
+                entry[k] = n
+        if not entry:
+            continue
+        if (entry.get("hardCompactPercent") is not None
+                and entry.get("autoCompactPercent") is not None
+                and entry["hardCompactPercent"] < entry["autoCompactPercent"]):
+            entry["hardCompactPercent"] = entry["autoCompactPercent"]
+        out[key.strip()] = entry
+    return out
+
+
 def sanitize(cfg):
     out = dict(cfg)
     out["autoCompactPercent"] = _num(cfg.get("autoCompactPercent"), PCT_MIN, PCT_MAX,
@@ -149,6 +203,7 @@ def sanitize(cfg):
         out["hardCompactPercent"] = out["autoCompactPercent"]
     out["compactTiming"] = cfg.get("compactTiming") if cfg.get("compactTiming") in ("turn", "step") else "turn"
     out["compactAtTurnEnd"] = cfg.get("compactAtTurnEnd", True) is not False
+    out["modelThresholds"] = _model_thresholds(cfg.get("modelThresholds"))
     out["patchEnabled"] = cfg.get("patchEnabled", True) is not False
     out["asarInject"] = cfg.get("asarInject", True) is not False
     out["autoUpdate"] = cfg.get("autoUpdate", True) is not False
@@ -300,19 +355,27 @@ def _patched_fn(n, percent, wname):
     return (_head(n) + b";{let p=" + str(percent).encode() + b",w=" + n["u"] + b"(" + n["e"]
             + b".contextWindow)??" + wname
             + b',R=typeof require=="function"?require:process.mainModule&&process.mainModule.require.bind(process.mainModule),ok=!1;'
-            + b"if(R)try{let c=JSON.parse(R(\"fs\").readFileSync(R(\"os\").homedir()+\"/" + CFG_REL.encode()
-            + b"\",\"utf8\")).autoCompactPercent;if(!(c>=" + str(PCT_MIN).encode() + b"&&c<=" + str(PCT_MAX).encode()
+            + b"if(R)try{let __accC=JSON.parse(R(\"fs\").readFileSync(R(\"os\").homedir()+\"/" + CFG_REL.encode()
+            + b"\",\"utf8\")),c=__accC.autoCompactPercent;"
+            + _model_pick(n["e"])
+            + b"if(__accO&&__accO.autoCompactPercent>=" + str(PCT_MIN).encode()
+            + b"&&__accO.autoCompactPercent<=" + str(PCT_MAX).encode() + b")c=__accO.autoCompactPercent;"
+            + b"if(!(c>=" + str(PCT_MIN).encode() + b"&&c<=" + str(PCT_MAX).encode()
             + b"))throw 0;p=c;ok=!0}catch(x){}"
             + b"if(R&&!globalThis.__accHB)try{globalThis.__accHB=1;"
             + b"R(\"fs\").writeFileSync(R(\"os\").homedir()+\"/" + HB_REL.encode() + b"\","
             + b"JSON.stringify({time:Date.now(),pid:process.pid,runtimeRead:ok,percent:p,window:w,"
+            + b"model:String(" + n["e"] + b".modelId||\"\"),"
             + b"threshold:Math.min(" + native + b",Math.floor(w*p/100))}))}catch(x){}"
             + b"return Math.min(" + native + b",Math.floor(w*p/100))}}")
 
 
 # ---- 时机 gate（第二处补丁点） ----
-# 在 autoCompactIfNeeded 的 rPt 判定之后插入：任务中途（modelStepIndex>0）且未到
-# 硬阈值时直接跳过，等下一轮开始再按软阈值判定。只读配置，不写任何全局状态。
+# 在 autoCompactIfNeeded 的 rPt 判定之后插入。任务中途（modelStepIndex>0）的判定：
+# 用量进入软~硬区间后，只在「自然检查点」（上一个模型步有可见叙述，或刚更新过任务
+# 清单）压缩；没遇到检查点就等下一个步边界，整段任务都没有则在任务结束补判；涨到
+# 硬阈值后下一个步边界无条件压（安全阀）。总是发生在工具批执行完、下一次模型请求
+# 之前，不会打断工具链。只读配置与会话条目，不写任何全局状态。
 GATE_RE = re.compile(
     rb"if\((?P<r>[\w$]+)\.shouldCompact&&(?P<o>[\w$]+)\.modelStepIndex>0\)\{"
     rb"let __accH=.*?return \"skipped\"\}", re.S)
@@ -331,25 +394,46 @@ def _gates(data):
 def _gate_bytes(res, opts):
     """生成 gate。res=rPt 结果变量名，opts=autoCompactIfNeeded 第 4 个参数名。"""
     return (b"if(" + res + b".shouldCompact&&" + opts + b".modelStepIndex>0){"
-            b'let __accH=40,__accT="turn";'
+            b'let __accH=40,__accT="turn",__accK=!0;'
             b'try{let __accR=typeof require=="function"?require:process.mainModule&&process.mainModule.require.bind(process.mainModule);'
             b'if(__accR){let __accC=JSON.parse(__accR("fs").readFileSync(__accR("os").homedir()+"/'
             + CFG_REL.encode() + b'","utf8"));'
             b'if(__accC.compactTiming==="step")__accT="step";'
             b'let __accP=__accC.autoCompactPercent,__accV=__accC.hardCompactPercent;'
+            + _model_pick(b"(" + opts + b".model||{})")
+            + b'if(__accO&&__accO.autoCompactPercent>=10&&__accO.autoCompactPercent<=95)__accP=__accO.autoCompactPercent;'
+            b'if(__accO&&__accO.hardCompactPercent>=10&&__accO.hardCompactPercent<=95)__accV=__accO.hardCompactPercent;'
             b'if(!(__accV>=10&&__accV<=95))__accV=40;'
             b'if(__accP>=10&&__accP<=95&&__accV<__accP)__accV=__accP;__accH=__accV}}catch(__accE){}'
-            b'if(__accT!=="step"&&' + res + b'.tokenCount<Math.floor(' + res + b".contextWindow*__accH/100))"
-            b'return "skipped"}')
+            # 自然检查点：上一个模型步有可见文本，或工具调用里含任务清单更新。
+            # 形状不认识时 __accK 保持 true（步边界本身是安全的，不让功能静默失效）。
+            b'try{let __accEs=' + opts + b'.turnRequestState&&' + opts + b'.turnRequestState.entries,__accA=null,__accI;'
+            b'if(__accEs&&typeof __accEs.length=="number"){'
+            b'for(__accI=__accEs.length-1;__accI>=0;__accI--){let __accX=__accEs[__accI];'
+            b'if(__accX&&__accX.message&&__accX.message.role==="assistant"){__accA=__accX;break}}'
+            b'if(__accA){__accK=!1;let __accCt=__accA.message.content,__accJ;'
+            b'if(typeof __accCt=="string"){if(__accCt.trim().length>0)__accK=!0}'
+            b'else if(__accCt&&typeof __accCt.length=="number"){'
+            b'for(__accJ=0;__accJ<__accCt.length;__accJ++){let __accB=__accCt[__accJ];'
+            b'if(__accB&&__accB.type==="text"&&typeof __accB.text=="string"&&__accB.text.trim().length>0){__accK=!0;break}'
+            b'if(__accB&&__accB.type==="tool_use"&&/todo|plan/i.test(String(__accB.name||""))){__accK=!0;break}}}'
+            b'if(!__accK){let __accTc=__accA.message.toolCalls;'
+            b'if(__accTc&&typeof __accTc.length=="number"){'
+            b'for(__accJ=0;__accJ<__accTc.length;__accJ++){'
+            b'if(/todo|plan/i.test(String((__accTc[__accJ]||{}).name||""))){__accK=!0;break}}}}}}}catch(__accE){}'
+            b'if(__accT!=="step"&&__accK===false&&' + res + b'.tokenCount<Math.floor(' + res
+            + b".contextWindow*__accH/100))return \"skipped\"}")
 
 
 def _insert_gate(data):
-    """插入时机 gate；返回 (新数据, 错误)。已存在则原样返回。"""
+    """插入时机 gate；返回 (新数据, 错误)。已存在且是按模型版则原样返回；旧版则替换。"""
     gs = _gates(data)
     if len(gs) > 1:
         return None, "引擎里出现多处时机 gate，未改动"
-    if gs:
+    if gs and b"__accK=" in gs[0].group(0):
         return data, ""
+    if gs:   # 旧版（不按模型）gate：先移除，再插新
+        data = data[:gs[0].start()] + data[gs[0].end():]
     call = RPTCALL_RE.search(data)
     if not call:
         return None, "找不到 autoCompactIfNeeded 的判定点（ZCode 升级后代码有变），未改动"
@@ -359,6 +443,46 @@ def _insert_gate(data):
         return None, "判定点不在预期的函数内，未改动"
     gate = _gate_bytes(call.group("r"), sig.group("o"))
     return data[:call.end()] + gate + data[call.end():], ""
+
+
+# ---- 模型信息（第四处补丁点） ----
+# 阈值函数拿到的配置对象由 FCe 构造，原本只有窗口/输出上限。给它补上 modelId/providerId，
+# 按模型覆盖才能在引擎每次判定时（实时读配置）生效。
+
+def _model_fn_bytes(m):
+    a, b, x = m.group("a"), m.group("b"), m.group("x")
+    return (b"function " + m.group("f") + b"(" + a + b"," + b + b"){return{contextWindow:"
+            + b + b".properties.contextWindow,..." + a + b".config.compact,maxOutputTokens:" + x
+            + b"({modelMaxOutputTokens:" + b + b".optionSpecs.maxOutputTokens.max}),modelContextBudgetStrategy:"
+            + a + b".config.modelContextBudgetStrategy,modelId:" + b + b".modelId,providerId:" + b + b".providerId}}")
+
+
+def _insert_model_info(data):
+    """给 FCe 的返回对象补 modelId/providerId；返回 (新数据, 错误)。"""
+    patched = list(FN_MODEL_PATCHED.finditer(data))
+    if len(patched) > 1:
+        return None, "引擎里出现多处模型信息补丁，未改动"
+    if patched:
+        return data, ""
+    m = FN_MODEL_CLEAN.search(data)
+    if not m:
+        return None, "找不到模型配置构造器（ZCode 升级后代码有变），未改动"
+    return data[:m.start()] + _model_fn_bytes(m) + data[m.end():], ""
+
+
+def _remove_model_info(data):
+    """移除 FCe 的模型信息补丁；返回 (新数据, 错误)。"""
+    patched = list(FN_MODEL_PATCHED.finditer(data))
+    if len(patched) > 1:
+        return None, "引擎里出现多处模型信息补丁，未改动"
+    if not patched:
+        return data, ""
+    m = patched[0]
+    clean = (b"function " + m.group("f") + b"(" + m.group("a") + b"," + m.group("b") + b"){return{contextWindow:"
+             + m.group("b") + b".properties.contextWindow,..." + m.group("a") + b".config.compact,maxOutputTokens:"
+             + m.group("x") + b"({modelMaxOutputTokens:" + m.group("b") + b".optionSpecs.maxOutputTokens.max}),"
+             + b"modelContextBudgetStrategy:" + m.group("a") + b".config.modelContextBudgetStrategy}}")
+    return data[:m.start()] + clean + data[m.end():], ""
 
 
 # ---- 任务结束自动压缩（第三处补丁点） ----
@@ -492,12 +616,18 @@ def apply_patch(percent, cfg=None):
         return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
     if len(_turn_end_blocks(data)) > 1:
         return {"state": "error", "error": "引擎里出现多处任务结束判定，未改动", "path": str(path)}
+    if len(list(FN_MODEL_PATCHED.finditer(data))) > 1:
+        return {"state": "error", "error": "引擎里出现多处模型信息补丁，未改动", "path": str(path)}
     state, m = inspect(data)
-    if (state == "patched" and int(m.group("p")) == percent and len(_gates(data)) == 1
-            and len(_turn_end_blocks(data)) == (1 if want_turn_end else 0)):
+    gates = _gates(data)
+    if (state == "patched" and int(m.group("p")) == percent
+            and b"modelThresholds" in m.group(0)
+            and len(gates) == 1 and b"__accK=" in gates[0].group(0)
+            and len(_turn_end_blocks(data)) == (1 if want_turn_end else 0)
+            and len(list(FN_MODEL_PATCHED.finditer(data))) == 1):
         return {"state": "patched", "percent": percent, "changed": False, "path": str(path),
                 "turnEnd": want_turn_end}
-    if state == "patched":   # 百分比变了，或缺 gate / 任务结束判定：先还原函数原文，再按新值重打
+    if state == "patched":   # 百分比变了，或缺 gate / 任务结束判定 / 按模型支持：先还原函数原文，再按新值重打
         data = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
         state, m = inspect(data)
     if state != "clean":
@@ -512,14 +642,20 @@ def apply_patch(percent, cfg=None):
     new, gate_err = _insert_gate(new)
     if gate_err:
         return {"state": "error", "error": gate_err, "path": str(path)}
+    new, mi_err = _insert_model_info(new)
+    if mi_err:
+        return {"state": "error", "error": mi_err, "path": str(path)}
     if want_turn_end:
         new, te_err = _insert_turn_end(new)
     else:
         new, te_err = _remove_turn_end(new)
     if te_err:
         return {"state": "error", "error": te_err, "path": str(path)}
-    if (inspect(new)[0] != "patched" or len(_gates(new)) != 1
-            or len(_turn_end_blocks(new)) != (1 if want_turn_end else 0)):
+    gates = _gates(new)
+    if (inspect(new)[0] != "patched" or len(gates) != 1
+            or b"__accK=" not in gates[0].group(0)
+            or len(_turn_end_blocks(new)) != (1 if want_turn_end else 0)
+            or len(list(FN_MODEL_PATCHED.finditer(new))) != 1):
         return {"state": "error", "error": "补丁自检失败，未改动", "path": str(path)}
     clean_sha = hashlib.sha256(data).hexdigest()
     try:   # 原版备份：还原不依赖它（按原文形状精确回退），仅作保险
@@ -538,7 +674,7 @@ def apply_patch(percent, cfg=None):
         "zcodeBuild": os.environ.get("ZCODE_APP_VERSION"),
         "zcodeVersion": zcode_version(cfg),
         "cleanSha256": clean_sha, "patchedSha256": hashlib.sha256(new).hexdigest(),
-        "windowSha256": _verify_window(data, m), "gate": True, "turnEnd": want_turn_end,
+        "windowSha256": _verify_window(data, m), "gate": True, "turnEnd": want_turn_end, "modelInfo": True,
         "names": {k: v.decode() for k, v in names.items()}, "windowDefault": wname.decode()})
     return {"state": "patched", "percent": percent, "changed": True, "path": str(path),
             "cleanSha256": clean_sha, "turnEnd": want_turn_end}
@@ -564,7 +700,7 @@ def _verify_restore(clean, rec):
 
 
 def restore_engine(cfg=None):
-    """把引擎的三处改动（软阈值函数 + 时机 gate + 任务结束判定）还原为原文。"""
+    """把引擎的四处改动（软阈值函数 + 时机 gate + 任务结束判定 + 模型信息）还原为原文。"""
     path = engine_path(cfg or load_config())
     if not path or not path.is_file():
         return {"state": "missing", "error": "找不到 ZCode 引擎文件"}
@@ -574,15 +710,20 @@ def restore_engine(cfg=None):
         return {"state": "error", "error": "引擎里出现多处时机 gate，未改动", "path": str(path)}
     if len(_turn_end_blocks(data)) > 1:
         return {"state": "error", "error": "引擎里出现多处任务结束判定，未改动", "path": str(path)}
-    changed = bool(gates or _turn_end_blocks(data))
+    if len(list(FN_MODEL_PATCHED.finditer(data))) > 1:
+        return {"state": "error", "error": "引擎里出现多处模型信息补丁，未改动", "path": str(path)}
+    changed = bool(gates or _turn_end_blocks(data) or FN_MODEL_PATCHED.search(data))
     if gates:
         data = data[:gates[0].start()] + data[gates[0].end():]
     data, te_err = _remove_turn_end(data)
     if te_err:
         return {"state": "error", "error": te_err, "path": str(path)}
+    data, mi_err = _remove_model_info(data)
+    if mi_err:
+        return {"state": "error", "error": mi_err, "path": str(path)}
     state, m = inspect(data)
     if state == "clean":
-        if changed:   # 只有 gate / 任务结束判定，没有阈值补丁
+        if changed:   # 只有 gate / 任务结束判定 / 模型信息，没有阈值补丁
             try:
                 _atomic_write(path, data)
             except OSError as exc:
@@ -595,7 +736,8 @@ def restore_engine(cfg=None):
     if state != "patched":
         return {"state": state, "error": "引擎不是本插件打的补丁，未改动", "path": str(path)}
     clean = data[:m.start()] + _clean_fn(m.groupdict()) + data[m.end():]
-    if inspect(clean)[0] != "clean" or _gates(clean) or _turn_end_blocks(clean):
+    if (inspect(clean)[0] != "clean" or _gates(clean) or _turn_end_blocks(clean)
+            or FN_MODEL_PATCHED.search(clean)):
         return {"state": "error", "error": "还原结果自检失败，未改动", "path": str(path)}
     rec = _read_json(DATA_DIR / "engine-patch.json") or {}
     sha = hashlib.sha256(clean).hexdigest()
@@ -630,18 +772,25 @@ def engine_info(cfg=None):
     info["hardPercent"] = cfg.get("hardCompactPercent")
     info["timing"] = cfg.get("compactTiming")
     info["turnEndEnabled"] = bool(cfg.get("compactAtTurnEnd", True))
+    info["modelThresholds"] = len(cfg.get("modelThresholds") or {})
     info["zcodeVersion"] = zcode_version(cfg)
     if state == "patched":
         info["percent"] = int(m.group("p"))
-        info["gate"] = len(_gates(data)) == 1
+        gates = _gates(data)
+        info["gate"] = len(gates) == 1 and b"__accK=" in gates[0].group(0)
+        info["checkpoint"] = bool(gates) and b"__accK=" in gates[0].group(0)
         info["turnEnd"] = len(_turn_end_blocks(data)) == 1
+        info["modelInfo"] = len(list(FN_MODEL_PATCHED.finditer(data))) == 1
     rec = _read_json(DATA_DIR / "engine-patch.json")
     if isinstance(rec, dict) and rec.get("time"):
         info.update({"appliedAt": rec["time"], "zcodeBuild": rec.get("zcodeBuild")})
     hb = _read_json(DATA_DIR / "engine-heartbeat.json")
     if isinstance(hb, dict) and hb.get("time"):
         info.update({"heartbeatAt": hb["time"] / 1000.0, "runtimeRead": bool(hb.get("runtimeRead")),
-                     "enginePercent": hb.get("percent")})
+                     "enginePercent": hb.get("percent"), "engineModel": hb.get("model")})
+    # 引擎补丁写盘后，只有新起的引擎进程才会加载它（心跳是补丁后的阈值函数写的，每个进程一次）
+    if info.get("appliedAt"):
+        info["loaded"] = bool(info.get("heartbeatAt") and info["heartbeatAt"] >= info["appliedAt"])
     return info
 
 
@@ -856,11 +1005,20 @@ def do_self_update(force=False):
 
 def do_config(args):
     changes, i = {}, 0
+    model_key, clear_model = None, False
     try:
         while i < len(args):
             a = args[i]
             if a == "--reset":
                 changes.update({key: None for key, _typ in CONFIG_OPTS.values()})
+                changes["modelThresholds"] = None
+            elif a == "--model":
+                model_key = args[i + 1].strip()
+                if not model_key:
+                    raise ValueError("--model 需要模型匹配串")
+                i += 1
+            elif a == "--clear":
+                clear_model = True
             elif a in CONFIG_OPTS:
                 key, typ = CONFIG_OPTS[a]
                 val = args[i + 1]
@@ -877,14 +1035,43 @@ def do_config(args):
     except (IndexError, ValueError) as exc:
         print(json.dumps({"error": str(exc), "usage": "config [--percent N] [--hard N] [--timing turn|step] "
                             "[--turn-end on|off] [--patch on|off] [--interval N] [--auto-update on|off] "
+                            "[--model <modelId|provider/model|前缀*> (--percent N | --hard N | --clear)] "
                             "[--reset]"}, ensure_ascii=False))
         return 2
+    if model_key is not None:
+        allowed = {"autoCompactPercent", "hardCompactPercent"}
+        try:
+            if set(changes) - allowed:
+                raise ValueError("按模型设置只接受 --percent/--hard 与 --clear")
+            if clear_model and changes:
+                raise ValueError("--clear 不能和 --percent/--hard 同时使用")
+            if not clear_model and not changes:
+                raise ValueError("--model 需要配合 --percent/--hard，或用 --clear 删除")
+            for k in allowed & set(changes):
+                if not (PCT_MIN <= int(changes[k]) <= PCT_MAX):
+                    raise ValueError("阈值须在 {}-{} 之间".format(PCT_MIN, PCT_MAX))
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 2
+        raw = _read_json(user_config_path()) or {}
+        table = _model_thresholds(raw.get("modelThresholds"))
+        if clear_model:
+            table.pop(model_key, None)
+        else:
+            entry = dict(table.get(model_key) or {})
+            entry.update(changes)
+            if (entry.get("autoCompactPercent") is not None and entry.get("hardCompactPercent") is not None
+                    and entry["hardCompactPercent"] < entry["autoCompactPercent"]):
+                entry["hardCompactPercent"] = entry["autoCompactPercent"]
+            table[model_key] = entry
+        changes = {"modelThresholds": table}
     if changes:
         save_user_config(changes)
     cfg = load_config()
     ensure_injection(cfg)   # 同步数据目录里的注入脚本（升级后仅改阈值也能换上新 UI）
     action = None
-    if ({"autoCompactPercent", "patchEnabled", "compactAtTurnEnd"} & set(changes)) and cfg["patchEnabled"]:
+    if ({"autoCompactPercent", "patchEnabled", "compactAtTurnEnd", "modelThresholds"} & set(changes)) \
+            and cfg["patchEnabled"]:
         action = apply_patch(cfg["autoCompactPercent"], cfg)   # 阈值/开关变了：同步补丁
     elif changes.get("patchEnabled") is False:
         action = restore_engine(cfg)

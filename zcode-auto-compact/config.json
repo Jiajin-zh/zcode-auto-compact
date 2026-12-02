@@ -3,6 +3,7 @@
   "hardCompactPercent": 40,
   "compactTiming": "turn",
   "compactAtTurnEnd": true,
+  "modelThresholds": {},
   "patchEnabled": true,
   "autoUpdate": true,
   "autoUpdateIntervalMinutes": 60

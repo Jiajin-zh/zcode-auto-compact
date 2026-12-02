@@ -3,22 +3,31 @@
 让 ZCode **自带的自动压缩**按软/硬两档阈值触发，并且**在上下文弹窗里直接调**——拖完两个滑钮即时生效，全部会话生效，不经过模型。
 
 ```
-软阈值（每轮开始）= 窗口 × 30%；硬阈值（任务中）= 窗口 × 40%；都不晚于 ZCode 原生阈值
+软阈值（每轮开始 / 任务结束）= 窗口 × 30%；硬阈值（任务中最晚）= 窗口 × 40%；都不晚于 ZCode 原生阈值
+任务中进入软阈值后，遇到自然检查点就压；没有检查点就在任务结束补判
 ```
 
-轮次开始时按软阈值压（上一轮工具链已收尾，摘要不会切断任务）；任务进行中要涨到硬阈值才压（安全阀，防撞模型硬窗口）。
+轮次开始时按软阈值压（上一轮工具链已收尾，摘要不会切断任务）；任务进行中进入软~硬区间后，
+遇到自然检查点（助手刚给出可见说明，或刚更新了任务清单）就压，否则等下一个步边界；
+涨到硬阈值后下一个步边界必压（安全阀）。
 
 ## 设置入口（三选一）
 
 | 入口 | 说明 |
 | --- | --- |
-| **上下文弹窗里的双滑钮** | 打开输入框旁的上下文容量弹窗，顶部即「自动压缩阈值」两个滑钮：左=轮次开始软阈值，右=任务中硬阈值，中间半透明带子就是「任务中不打断」的区间；拖动停顿即写入，**即时生效**（运行中的引擎每次判定都会重读配置） |
+| **上下文弹窗里的双滑钮** | 打开输入框旁的上下文容量弹窗，顶部即「自动压缩阈值」两个滑钮：左=轮次开始软阈值，右=任务中最晚硬阈值，中间半透明带子就是「任务中找合适时机压缩」的区间；拖动停顿即写入，**即时生效**（运行中的引擎每次判定都会重读配置） |
 | `/compact-settings` | 新会话里输入；带数字如 `/compact-settings 30 40` 直接设 |
 | 双击 `settings.cmd` | 不开会话也能调；Tk 设置窗口立即打开 |
 
-## 组成（两处改动，都可一键还原）
+## 组成（四处引擎改动 + 一处 asar 注入，都可一键还原）
 
-1. **引擎补丁**：`resources/glm/zcode.cjs` 里两处——`getAutoCompactThreshold`（82 → 约 1.2K 字节，阈值取 `min(原生阈值, 窗口 × 软阈值 / 100)`）和 `autoCompactIfNeeded` 的 rPt 判定点（约 0.6K 字节，任务中途未到硬阈值就返回 skipped）。两处都每次调用重读 `~/.zcode/zcode-auto-compact/config.json`——这就是热生效与全局生效的来源。
+1. **引擎补丁**：`resources/glm/zcode.cjs` 里四处——
+   - `getAutoCompactThreshold`：软阈值取 `min(原生阈值, 窗口 × 软阈值 / 100)`，含按模型匹配；
+   - `autoCompactIfNeeded` 的 rPt 判定点：任务中的时机 gate——进入软阈值后只放行自然检查点（上一个模型步有可见文本，或工具调用里含任务清单更新），到硬阈值必压；
+   - agent 主循环正常结束的 `break` 前：任务结束补判，走软阈值（检查点兜底）；
+   - 模型配置构造器 FCe：补 `modelId`/`providerId`，按模型匹配才能生效。
+
+   四处都每次调用重读 `~/.zcode/zcode-auto-compact/config.json`——这就是热生效与全局生效的来源。
 2. **弹窗滑钮注入**：`app.asar` 主入口**尾部追加一行** dynamic import（141 字节，其余 31963 个文件逐字节不变），加载 `~/.zcode/zcode-auto-compact/inject-acc.cjs`。它只做三件事：把滑钮脚本注入窗口、经主进程读写配置、记日志。滑钮出现在上下文容量弹窗（`!w-80` 卡片）顶部。
 
 两处改动都有：原样形状校验（不符即拒绝改动，不乱碰）、完整备份、哈希校验的精确还原、ZCode 升级后 SessionStart 自动重打。app.asar 在运行中被锁定时走「待收尾」：后台 waiter 等你完全退出 ZCode 后自动换入（重开生效）。
@@ -26,9 +35,10 @@
 ## 命令
 
 ```
-python hooks/autocompact.py config [--percent N] [--hard N] [--timing turn|step] [--patch on|off] [--auto-update on|off] [--reset]
+python hooks/autocompact.py config [--percent N] [--hard N] [--timing turn|step] [--turn-end on|off] [--patch on|off] [--auto-update on|off] [--reset]
+python hooks/autocompact.py config --model <modelId|provider/model|前缀*> [--percent N] [--hard N] [--clear]
 python hooks/autocompact.py inject          # 确保弹窗滑钮注入在位（幂等）
-python hooks/autocompact.py restore-engine  # 两处引擎改动都还原为原文
+python hooks/autocompact.py restore-engine  # 四处引擎改动都还原为原文
 python hooks/autocompact.py restore-asar    # 剥离 app.asar 注入行
 python hooks/autocompact.py self-update --force
 ```
@@ -37,9 +47,11 @@ python hooks/autocompact.py self-update --force
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `autoCompactPercent` | `30` | 软阈值：每轮开始时，用量达到模型上下文窗口的该百分比就先压（10–95） |
-| `hardCompactPercent` | `40` | 硬阈值：任务进行中涨到该百分比才压（10–95，且不低于软阈值） |
-| `compactTiming` | `turn` | `turn`=轮次开始用软阈值、任务中用硬阈值；`step`=每步都用软阈值（旧行为） |
+| `autoCompactPercent` | `30` | 软阈值：每轮开始/任务结束按此判定；任务中也从该值开始找自然检查点（10–95） |
+| `hardCompactPercent` | `40` | 硬阈值：任务中涨到该值后，下一个步边界必压（10–95，且不低于软阈值） |
+| `compactTiming` | `turn` | `turn`=轮次开始/任务结束用软阈值、任务中按检查点压、到硬阈值必压；`step`=每步都用软阈值（旧行为） |
+| `compactAtTurnEnd` | `true` | 任务正常结束时按软阈值补判（整段任务没遇到检查点时的兜底） |
+| `modelThresholds` | `{}` | 按模型覆盖，如 `{"glm-5.4":{"autoCompactPercent":30,"hardCompactPercent":40},"deepseek*":{"autoCompactPercent":20,"hardCompactPercent":25}}`；键支持 modelId / providerId/modelId / 前缀*，未命中用全局值 |
 | `patchEnabled` | `true` | 引擎补丁开关（`restore-engine` 置 `false`） |
 | `asarInject` | `true` | 弹窗滑钮注入开关（`restore-asar` 置 `false`） |
 | `autoUpdate` | `true` | 新会话启动时自动检查并安装插件更新（经官方 CLI） |

@@ -8,8 +8,10 @@ description: 打开「自动上下文压缩」设置窗口，或直接设软/硬
 - 给一个数字（10–95）：`python "<插件根目录>/hooks/autocompact.py" config --percent <数字>`，
   转述返回 JSON 的 `engine`（state/percent/hardPercent/gate/turnEnd/error）与 `asar`（state/pending）字段即可。
 - 给两个数字：`--percent <软阈值> --hard <硬阈值>`；硬阈值低于软阈值时按软阈值处理。
-- 任务结束自动压缩：默认开，`config --turn-end off` 关闭（只在下一轮开始判定）；`--turn-end on` 恢复。
-- 切回旧的「每步都按软阈值判定」：`config --timing step`；默认 `--timing turn`（轮次开始/任务结束按软阈值，任务中按硬阈值）。
+- 任务结束自动压缩：默认开。任务中进入软阈值后，遇到自然检查点（助手有可见说明或更新任务清单）就压；整段任务都没遇到检查点，任务正常结束时兜底补判。`config --turn-end off` 关闭兜底（只在下一轮开始判定）；`--turn-end on` 恢复。
+- 按模型设置：`config --model <modelId|provider/model|前缀*> --percent <软> --hard <硬>`；`--model <匹配串> --clear` 删除。
+  例：`config --model GLM-5.4 --percent 30 --hard 40`、`config --model "deepseek*" --percent 20 --hard 25`。
+- 切回旧的「每步都按软阈值判定」：`config --timing step`；默认 `--timing turn`（轮次开始/任务结束按软阈值；任务中进入软阈值后遇自然检查点就压，到硬阈值必压）。
 - 看状态：同上 `config`；还原引擎 `restore-engine`；卸掉弹窗滑块 `restore-asar`；强制更新 `self-update --force`。
 
 用户附加要求：$ARGUMENTS

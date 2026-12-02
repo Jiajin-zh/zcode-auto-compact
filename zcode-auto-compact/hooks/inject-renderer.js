@@ -1,11 +1,11 @@
 /* zcode-auto-compact 渲染层：在「上下文容量」弹窗里注入自动压缩阈值分区。
  * 标题行直接克隆原生标题行 DOM（样式与「上下文容量」完全一致）；滑块与原生
  * 进度条同视觉重量。两个滑钮：左=轮次开始软阈值，右=任务中硬阈值，两钮之间
- * 的区间就是「任务进行中不打断」的区域。改动即时写入配置（经主进程），运行中
+ * 的区间就是「任务中找合适时机（自然检查点）压缩」的区域。改动即时写入配置（经主进程），运行中
  * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 13;
+  var VER = 14;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
@@ -57,7 +57,7 @@
   };
 
   /* 样式：与原生上下文进度条同一套观感（高度/圆角/轨道与填充色都取自原生元素）。
-     轨道上两个滑钮，之间的半透明带子表示「任务中先不压」的区间。 */
+     轨道上两个滑钮，之间的半透明带子表示「任务中先找检查点、到硬阈值必压」的区间。 */
   var STYLE_ID = "acc-ac-style";
   var ACC = "var(--color-primary, var(--primary, #3370ff))";
   var FILL = ACC, TRACK = "rgba(128,128,128,.18)";
@@ -270,7 +270,7 @@
     band = document.createElement("div"); band.className = "acc-ac-band";
     thumbL = document.createElement("div"); thumbL.className = "acc-ac-thumb";
     thumbR = document.createElement("div"); thumbR.className = "acc-ac-thumb";
-    [[thumbL, 1, "轮次开始阈值"], [thumbR, 2, "任务中硬阈值"]].forEach(function (it) {
+    [[thumbL, 1, "轮次开始软阈值（也是任务中找时机的起点）"], [thumbR, 2, "任务中硬阈值（到值必压）"]].forEach(function (it) {
       it[0].tabIndex = 0;
       it[0].setAttribute("role", "slider");
       it[0].setAttribute("aria-valuemin", String(MIN));
