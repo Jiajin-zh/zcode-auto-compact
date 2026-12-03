@@ -5,11 +5,11 @@
  * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 14;
+  var VER = 17;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
-  var P = 30, H = 40;
+  var P = 30, H = 40, modelName = "";
   var HC = '[data-slot="hover-card-content"]';
   var ROW = "acc-ac-sec";
   var MIN = 10, MAX = 95;
@@ -45,10 +45,16 @@
   window.__accSet = function (p, h) {
     var v = norm(p, h); P = v[0]; H = v[1];
     paint();
-    send("/set?p=" + P + "&h=" + H);
+    var cm = currentModel() || { m: "", pr: "" };
+    send("/set?p=" + P + "&h=" + H + "&m=" + encodeURIComponent(cm.m) + "&pr=" + encodeURIComponent(cm.pr));
   };
   window.__accUpdate = function (p, h) {
+    if (drag) return;   // 拖动中不覆盖用户当前值
     var v = norm(p, h); P = v[0]; H = v[1];
+    paint();
+  };
+  window.__accModel = function (name) {
+    modelName = String(name || "").slice(0, 24);
     paint();
   };
   window.__accInit = function (p, h) {
@@ -171,7 +177,7 @@
     el.textContent = text;
     return el;
   }
-  function headerValue() { return P + "% - " + H + "%"; }
+  function headerValue() { return P + "% - " + H + "%" + (modelName ? " · " + modelName : ""); }
   function buildHeader(card) {
     var nat = nativeHeader(card);
     if (nat) {
@@ -301,7 +307,37 @@
     return sec;
   }
   function clsOf(el) { try { return String(el.className || "").slice(0, 100); } catch (e) { return ""; } }
+  /* 当前会话模型：从输入框旁模型按钮的 data-model-current-value 读取
+     （形如 custom:<providerId>:<modelId>），读不到返回 null。 */
+  function currentModel() {
+    var el = null;
+    try { el = document.querySelector('[data-testid="chat-model-select-trigger"]'); } catch (e) { }
+    if (!el) return null;
+    var v = "", lab = "";
+    try { v = String(el.getAttribute("data-model-current-value") || "").trim(); } catch (e) { }
+    try { lab = String(el.getAttribute("aria-label") || "").trim(); } catch (e) { }
+    var parts = v.split(":"), m = parts.length ? parts[parts.length - 1].trim() : "", pr = "";
+    if (parts.length >= 3) pr = parts[1].trim();
+    else if (parts.length === 2) pr = parts[0].trim();
+    if (!m) {
+      var t = lab.replace(/\s+(最高|高|中|低)$/, "").trim();
+      var sl = t.split("/");
+      m = (sl.length > 1 ? sl[sl.length - 1] : t).trim();
+    }
+    return m ? { m: m.slice(0, 80), pr: pr.slice(0, 80) } : null;
+  }
+  var lastModelKey = "";
+  function announceModel(force) {
+    var cm = currentModel();
+    if (!cm) return;
+    var key = cm.pr + "/" + cm.m;
+    if (!force && key === lastModelKey) return;
+    if (key !== lastModelKey) { lastModelKey = key; modelName = cm.m; paint(); }
+    send("/model?m=" + encodeURIComponent(cm.m) + "&pr=" + encodeURIComponent(cm.pr) +
+         (force ? "&poll=1" : ""));
+  }
   function scan() {
+    announceModel();
     var cards;
     try { cards = document.querySelectorAll(HC); } catch (e) { return; }
     for (var i = 0; i < cards.length; i++) {
@@ -326,4 +362,8 @@
   } catch (e) { }
   var iv = setInterval(scan, 2000);
   cleanups.push(function () { clearInterval(iv); });
+  var mv = setInterval(function () {
+    if (valEl && document.body && document.body.contains(valEl)) announceModel(true);
+  }, 5000);   // 弹窗开着时定期同步（设置窗口改完也尽快生效）
+  cleanups.push(function () { clearInterval(mv); });
 })();

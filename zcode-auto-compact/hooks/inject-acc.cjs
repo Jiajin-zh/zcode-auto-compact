@@ -1,11 +1,12 @@
 /* zcode-auto-compact 主进程 loader：由 app.asar 入口尾部的 dynamic import 加载。
- * 只做三件事：读写阈值配置、给渲染层提供改值通道、把渲染层脚本注入每个窗口。
+ * 只做四件事：读写阈值配置（全局 + 按模型）、告诉渲染层当前模型对应的值、
+ * 给渲染层提供改值通道、把渲染层脚本注入每个窗口。
  * 全部包在 try/catch 里：任何异常都不影响 ZCode 本身。 */
 (function () {
   "use strict";
-  var ROOT, CFG, RENDERER, electron;
+  var ROOT, CFG, RENDERER, electron, fs, path, os;
   try {
-    var path = require("path"), fs = require("fs"), os = require("os");
+    path = require("path"); fs = require("fs"); os = require("os");
     ROOT = path.join(os.homedir(), ".zcode", "zcode-auto-compact");
     CFG = path.join(ROOT, "config.json");
     RENDERER = path.join(ROOT, "inject-renderer.js");
@@ -16,46 +17,140 @@
       fs.appendFileSync(path.join(ROOT, "inject-log.jsonl"), line);
     } catch (e) { }
   }
-  function readConfig() {
-    var p = 30, h = 40;
-    try {
-      var c = JSON.parse(fs.readFileSync(CFG, "utf8")) || {};
-      if (typeof c.autoCompactPercent === "number" && c.autoCompactPercent >= 10 && c.autoCompactPercent <= 95)
-        p = Math.floor(c.autoCompactPercent);
-      if (typeof c.hardCompactPercent === "number" && c.hardCompactPercent >= 10 && c.hardCompactPercent <= 95)
-        h = Math.floor(c.hardCompactPercent);
-    } catch (e) { }
-    if (h < p) h = p;
-    return { p: p, h: h };
+  function validPct(v, dflt) {
+    var n = Number(v);
+    return (Number.isFinite(n) && n >= 10 && n <= 95) ? Math.floor(n) : dflt;
   }
-  function writeConfig(p, h) {
-    var cur = readConfig();
-    p = (Number.isFinite(Number(p)) && Number(p) >= 10 && Number(p) <= 95) ? Math.floor(Number(p)) : cur.p;
-    h = (Number.isFinite(Number(h)) && Number(h) >= 10 && Number(h) <= 95) ? Math.floor(Number(h)) : cur.h;
-    if (h < p) h = p;
+  function readRaw() {
     try {
-      var raw = {};
-      try { raw = JSON.parse(fs.readFileSync(CFG, "utf8")) || {}; } catch (e) { }
+      var raw = JSON.parse(fs.readFileSync(CFG, "utf8"));
+      return raw && typeof raw === "object" ? raw : {};
+    } catch (e) { return {}; }
+  }
+  /* 与引擎一致的解析顺序：provider/model 精确 → modelId 精确 → 前缀*（最长）→ 全局。
+     没写的软/硬项沿用全局值。 */
+  function resolveFor(raw, m, pr) {
+    raw = raw && typeof raw === "object" ? raw : {};
+    var p = validPct(raw.autoCompactPercent, 30), h = validPct(raw.hardCompactPercent, 40);
+    if (h < p) h = p;
+    var table = raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
+    var mid = String(m || "").toLowerCase().trim();
+    var pid = String(pr || "").toLowerCase().trim();
+    var full = pid + "/" + mid;
+    var keys = Object.keys(table), hit = null, hitKey = null, i, k, kl, best = -1;
+    if (mid) {
+      if (pid) {
+        for (i = 0; i < keys.length; i++) {
+          k = keys[i]; kl = String(k).toLowerCase();
+          if (kl === full) { hit = table[k]; hitKey = k; break; }
+        }
+      }
+      if (!hit) {
+        for (i = 0; i < keys.length; i++) {
+          k = keys[i]; kl = String(k).toLowerCase();
+          if (kl === mid) { hit = table[k]; hitKey = k; break; }
+        }
+      }
+      if (!hit) {
+        for (i = 0; i < keys.length; i++) {
+          k = keys[i]; kl = String(k).toLowerCase();
+          if (kl.slice(-1) === "*" &&
+              (mid.indexOf(kl.slice(0, -1)) === 0 || full.indexOf(kl.slice(0, -1)) === 0) &&
+              kl.length > best) {
+            best = kl.length; hit = table[k]; hitKey = k;
+          }
+        }
+      }
+      if (!hit && table["*"]) { hit = table["*"]; hitKey = "*"; }
+    }
+    if (hit && typeof hit === "object") {
+      p = validPct(hit.autoCompactPercent, p);
+      h = validPct(hit.hardCompactPercent, h);
+      if (h < p) h = p;
+    }
+    return { p: p, h: h, key: hitKey, override: !!hit };
+  }
+  /* 滑钮要写的键：已有 provider/model 或 modelId 精确项就改它，否则新建 modelId 项。
+     通配项不覆盖（在弹窗里拖动应当只影响当前模型）。 */
+  function pickWriteKey(raw, m, pr) {
+    var table = raw && raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
+    var keys = Object.keys(table);
+    var mid = String(m || "").toLowerCase().trim();
+    var pid = String(pr || "").toLowerCase().trim();
+    var full = pid + "/" + mid, i, kl;
+    if (!mid) return "";
+    if (pid) {
+      for (i = 0; i < keys.length; i++) {
+        kl = String(keys[i]).toLowerCase();
+        if (kl === full) return keys[i];
+      }
+    }
+    for (i = 0; i < keys.length; i++) {
+      kl = String(keys[i]).toLowerCase();
+      if (kl === mid) return keys[i];
+    }
+    return String(m).trim().slice(0, 80);
+  }
+  function applySet(raw, p, h, m, pr) {
+    raw = raw && typeof raw === "object" ? raw : {};
+    var key = pickWriteKey(raw, m, pr);
+    if (!key) {
       raw.autoCompactPercent = p;
       raw.hardCompactPercent = h;
+      return raw;
+    }
+    var table = raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
+    var entry = table[key] && typeof table[key] === "object" ? table[key] : {};
+    entry.autoCompactPercent = p;
+    entry.hardCompactPercent = h;
+    table[key] = entry;
+    raw.modelThresholds = table;
+    return raw;
+  }
+  function readConfig() {
+    var r = resolveFor(readRaw(), "", "");
+    return { p: r.p, h: r.h };
+  }
+  function writeConfig(p, h, m, pr) {
+    var raw = readRaw();
+    var cur = resolveFor(raw, m, pr);
+    p = validPct(p, cur.p);
+    h = validPct(h, cur.h);
+    if (h < p) h = p;
+    var key = pickWriteKey(raw, m, pr);
+    raw = applySet(raw, p, h, m, pr);
+    try {
       var tmp = CFG + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n");
       fs.renameSync(tmp, CFG);
-    } catch (e) { logEvent("write-failed", { percent: p, hard: h }); }
-    return { p: p, h: h };
+    } catch (e) { logEvent("write-failed", { percent: p, hard: h, model: String(m || "") }); }
+    return { p: p, h: h, key: key };
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { resolveFor: resolveFor, pickWriteKey: pickWriteKey, applySet: applySet,
+                       readConfig: readConfig, writeConfig: writeConfig };
   }
   try { electron = require("electron"); } catch (e) { return; }
   var app = electron.app, BrowserWindow = electron.BrowserWindow, session = electron.session;
 
-  function broadcast(c) {
+  /* 每个窗口当前会话的模型。窗口间模型可能不同，推送时各自解析各自的键。 */
+  var winModel = {};
+  function wcOf(id) {
+    try { return electron.webContents.fromId(Number(id)); } catch (e) { return null; }
+  }
+  function pushTo(wc, mm) {
     try {
-      BrowserWindow.getAllWindows().forEach(function (w) {
-        try {
-          if (!w.isDestroyed()) w.webContents.executeJavaScript(
-            "window.__accUpdate&&window.__accUpdate(" + c.p + "," + c.h + ")").catch(function () { });
-        } catch (e) { }
-      });
+      if (!wc || wc.isDestroyed()) return;
+      var m = mm ? String(mm.m || "") : "", pr = mm ? String(mm.pr || "") : "";
+      var r = resolveFor(readRaw(), m, pr);
+      var label = mm && mm.label ? String(mm.label) : m;
+      wc.executeJavaScript("window.__accUpdate&&window.__accUpdate(" + r.p + "," + r.h +
+                           ");window.__accModel&&window.__accModel(" + JSON.stringify(label.slice(0, 80)) + ")")
+        .catch(function () { });
     } catch (e) { }
+  }
+  function pushAll() {
+    Object.keys(winModel).forEach(function (id) { pushTo(wcOf(id), winModel[id]); });
   }
   function injectInto(wc) {
     try {
@@ -81,14 +176,21 @@
         function (details, cb) {
           var u = null;
           try { u = new URL(details.url); } catch (e) { return cb({ cancel: true }); }
+          var wid = details.webContentsId;
           var p = u.searchParams.get("p"), h = u.searchParams.get("h");
+          var m = u.searchParams.get("m") || "", pr = u.searchParams.get("pr") || "";
           if (u.pathname === "/set" && (p !== null || h !== null)) {
-            var v = writeConfig(p, h);
-            logEvent("set", { percent: v.p, hard: v.h });
-            broadcast(v);
+            if (m || pr) winModel[wid] = { m: m, pr: pr, label: m };
+            var v = writeConfig(p, h, m, pr);
+            logEvent("set", { percent: v.p, hard: v.h, model: m, provider: pr, key: v.key });
+            pushAll();
+          } else if (u.pathname === "/model") {
+            if (m || pr) winModel[wid] = { m: m, pr: pr, label: m };
+            pushTo(wcOf(wid), winModel[wid]);
+            if (!u.searchParams.get("poll")) logEvent("model", { model: m, provider: pr });
           } else if (u.pathname === "/attach") {
-            var cur = readConfig();
-            logEvent("attach", { percent: cur.p, hard: cur.h });
+            var cur = resolveFor(readRaw(), m, pr);
+            logEvent("attach", { percent: cur.p, hard: cur.h, model: m });
           } else if (u.pathname === "/diag") {
             var d = {};
             u.searchParams.forEach(function (val, key) { d[key] = String(val).slice(0, 140); });

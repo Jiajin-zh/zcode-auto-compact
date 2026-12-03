@@ -35,7 +35,7 @@ def engine_text(info):
     state = info.get("state")
     if state == "patched":
         if info.get("gate") is False or info.get("modelInfo") is False:
-            return "引擎补丁：旧版补丁在位（点「保存」升级为按模型 + 检查点 + 任务结束判定）", WARN
+            return "引擎补丁：旧版补丁在位（点「保存」升级到当前版本）", WARN
         if info.get("loaded"):
             return ("引擎补丁：已加载（ZCode {}，{}；软 {}% / 硬 {}%；任务中检查点：{}；任务结束压缩：{}；按模型覆盖 {} 个）"
                     .format(info.get("zcodeVersion") or info.get("zcodeBuild") or "?",
@@ -66,7 +66,8 @@ def model_manager(parent, on_change):
     body = tk.Frame(win, bg=BG, padx=18, pady=14)
     body.pack(fill="both", expand=True)
     tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 8), justify="left", wraplength=430,
-             text="匹配顺序：provider/model 精确 → modelId 精确 → 前缀 *（如 glm-5.*）→ 全局。"
+             text="弹窗滑钮会按当前模型自动建 modelId 精确项；这里可管理 provider/model 或前缀*。"
+                  "匹配顺序：provider/model 精确 → modelId 精确 → 前缀 *（如 glm-5.*）→ 全局。"
                   "只填一项时，另一项沿用全局值。"
              ).pack(anchor="w", pady=(0, 8))
     lb = tk.Listbox(body, height=6, font=(FONT, 9), bg=CARD, fg=FG, activestyle="none",
@@ -203,7 +204,7 @@ def build(root, cfg, usage, runinfo):
     form.pack(fill="x")
     form.columnconfigure(1, weight=1)
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="软阈值（轮次开始 / 找时机）"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="全局软阈值（轮次开始 / 找时机）"
              ).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=(4, 2))
     f0 = tk.Frame(form, bg=BG)
     f0.grid(row=0, column=1, sticky="we", pady=(4, 2))
@@ -215,7 +216,7 @@ def build(root, cfg, usage, runinfo):
     sc.pack(side="left")
     pct_lab.pack(side="left", padx=(10, 0))
 
-    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="硬阈值（任务中必压）"
+    tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="全局硬阈值（任务中必压）"
              ).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=(4, 2))
     f1 = tk.Frame(form, bg=BG)
     f1.grid(row=1, column=1, sticky="we", pady=(4, 2))
@@ -282,8 +283,9 @@ def build(root, cfg, usage, runinfo):
         h = int(hard_var.get())
         pct_lab.config(text="{} %".format(p))
         hard_lab.config(text="{} %".format(h))
-        hint.config(text="每轮开始和任务正常结束时按软阈值（{}%）判定；任务进行中进入软阈值后，"
-                          "遇到自然检查点（助手有可见说明，或刚更新了任务清单）就压；涨到硬阈值（{}%）"
+        hint.config(text="这里是没有单独覆盖的模型使用的全局值；上下文弹窗里的两个滑钮会按当前会话模型"
+                          "自动读写（换模型即切换）。每轮开始和任务正常结束时按软阈值（{}%）判定；任务中进入"
+                          "软阈值后，遇到自然检查点（助手有可见说明，或刚更新了任务清单）就压；涨到硬阈值（{}%）"
                           "则在下一个步边界必压。整段任务都没遇到检查点，就在任务结束补判。"
                           "硬阈值低于软阈值时按软阈值处理；不打补丁时默认要到约 90% 以上才压缩。"
                           .format(p, h))

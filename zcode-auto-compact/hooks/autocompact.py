@@ -112,14 +112,17 @@ VERIFY_CONTEXT = 1024   # 还原校验时，目标函数两侧各带多少字节
 
 def _model_pick(model_expr):
     """生成「按模型匹配覆盖项」的 JS 片段：结果放 __accO，配置对象须已在 __accC。
-    匹配顺序：providerId/modelId 或 modelId 精确（忽略大小写）→ 前缀 *（最长）→ *。"""
+    匹配顺序：providerId/modelId 精确（先单独走一遍，确保优先于 modelId）→ modelId 精确
+    → 前缀 *（最长）→ *。"""
     me = model_expr
     return (
         b"let __accM=__accC.modelThresholds,__accF=(String((" + me + b".providerId)||\"\")+\"/\"+"
         b"String((" + me + b".modelId)||\"\")).toLowerCase(),__accN=String((" + me + b".modelId)||\"\").toLowerCase(),"
         b"__accO=null;if(__accM&&typeof __accM==\"object\"){let __accKs=Object.keys(__accM),__accI=0,__accL,__accB=null,__accBL=-1;"
         b"for(__accI=0;__accI<__accKs.length;__accI++){__accL=String(__accKs[__accI]).toLowerCase();"
-        b"if(__accL===__accF||__accL===__accN){__accO=__accM[__accKs[__accI]];break}}"
+        b"if(__accL===__accF){__accO=__accM[__accKs[__accI]];break}}"
+        b"if(!__accO){for(__accI=0;__accI<__accKs.length;__accI++){__accL=String(__accKs[__accI]).toLowerCase();"
+        b"if(__accL===__accN){__accO=__accM[__accKs[__accI]];break}}}"
         b"if(!__accO){for(__accI=0;__accI<__accKs.length;__accI++){__accL=String(__accKs[__accI]).toLowerCase();"
         b"if(__accL.slice(-1)===\"*\"&&(__accN.indexOf(__accL.slice(0,-1))===0||__accF.indexOf(__accL.slice(0,-1))===0)"
         b"&&__accL.length>__accBL){__accB=__accM[__accKs[__accI]];__accBL=__accL.length}}__accO=__accB}"
@@ -353,7 +356,7 @@ def _clean_fn(n):
 def _patched_fn(n, percent, wname):
     native = b"Math.max(0," + n["t"] + b"-" + n["n"] + b")"
     return (_head(n) + b";{let p=" + str(percent).encode() + b",w=" + n["u"] + b"(" + n["e"]
-            + b".contextWindow)??" + wname
+            + b".contextWindow)??" + wname + b",__accP2=1"
             + b',R=typeof require=="function"?require:process.mainModule&&process.mainModule.require.bind(process.mainModule),ok=!1;'
             + b"if(R)try{let __accC=JSON.parse(R(\"fs\").readFileSync(R(\"os\").homedir()+\"/" + CFG_REL.encode()
             + b"\",\"utf8\")),c=__accC.autoCompactPercent;"
@@ -394,7 +397,7 @@ def _gates(data):
 def _gate_bytes(res, opts):
     """生成 gate。res=rPt 结果变量名，opts=autoCompactIfNeeded 第 4 个参数名。"""
     return (b"if(" + res + b".shouldCompact&&" + opts + b".modelStepIndex>0){"
-            b'let __accH=40,__accT="turn",__accK=!0;'
+            b'let __accH=40,__accT="turn",__accK=!0,__accP2=1;'
             b'try{let __accR=typeof require=="function"?require:process.mainModule&&process.mainModule.require.bind(process.mainModule);'
             b'if(__accR){let __accC=JSON.parse(__accR("fs").readFileSync(__accR("os").homedir()+"/'
             + CFG_REL.encode() + b'","utf8"));'
@@ -430,7 +433,7 @@ def _insert_gate(data):
     gs = _gates(data)
     if len(gs) > 1:
         return None, "引擎里出现多处时机 gate，未改动"
-    if gs and b"__accK=" in gs[0].group(0):
+    if gs and b"__accK=" in gs[0].group(0) and b"__accP2" in gs[0].group(0):
         return data, ""
     if gs:   # 旧版（不按模型）gate：先移除，再插新
         data = data[:gs[0].start()] + data[gs[0].end():]
@@ -621,8 +624,8 @@ def apply_patch(percent, cfg=None):
     state, m = inspect(data)
     gates = _gates(data)
     if (state == "patched" and int(m.group("p")) == percent
-            and b"modelThresholds" in m.group(0)
-            and len(gates) == 1 and b"__accK=" in gates[0].group(0)
+            and b"modelThresholds" in m.group(0) and b"__accP2" in m.group(0)
+            and len(gates) == 1 and b"__accK=" in gates[0].group(0) and b"__accP2" in gates[0].group(0)
             and len(_turn_end_blocks(data)) == (1 if want_turn_end else 0)
             and len(list(FN_MODEL_PATCHED.finditer(data))) == 1):
         return {"state": "patched", "percent": percent, "changed": False, "path": str(path),
@@ -652,8 +655,9 @@ def apply_patch(percent, cfg=None):
     if te_err:
         return {"state": "error", "error": te_err, "path": str(path)}
     gates = _gates(new)
-    if (inspect(new)[0] != "patched" or len(gates) != 1
-            or b"__accK=" not in gates[0].group(0)
+    st_new, m_new = inspect(new)
+    if (st_new != "patched" or m_new is None or b"__accP2" not in m_new.group(0) or len(gates) != 1
+            or b"__accK=" not in gates[0].group(0) or b"__accP2" not in gates[0].group(0)
             or len(_turn_end_blocks(new)) != (1 if want_turn_end else 0)
             or len(list(FN_MODEL_PATCHED.finditer(new))) != 1):
         return {"state": "error", "error": "补丁自检失败，未改动", "path": str(path)}
@@ -777,8 +781,10 @@ def engine_info(cfg=None):
     if state == "patched":
         info["percent"] = int(m.group("p"))
         gates = _gates(data)
-        info["gate"] = len(gates) == 1 and b"__accK=" in gates[0].group(0)
+        info["gate"] = (len(gates) == 1 and b"__accK=" in gates[0].group(0)
+                        and b"__accP2" in gates[0].group(0))
         info["checkpoint"] = bool(gates) and b"__accK=" in gates[0].group(0)
+        info["priorityV2"] = bool(m and b"__accP2" in m.group(0))
         info["turnEnd"] = len(_turn_end_blocks(data)) == 1
         info["modelInfo"] = len(list(FN_MODEL_PATCHED.finditer(data))) == 1
     rec = _read_json(DATA_DIR / "engine-patch.json")
