@@ -5,11 +5,21 @@
  * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 17;
+  var VER = 18;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
-  var P = 30, H = 40, modelName = "";
+  var P = 30, H = 40, modelName = "", lastModel = null;
+  /* 模型下拉打开时触发按钮会暂时失去 data-model-current-value，aria-label 变成
+     「选择模型」「管理模型」这类占位文字。它们不是模型，不能拿去查按模型阈值，
+     否则会把滑钮推回全局值（表现为打开下拉时数字跳变）。 */
+  var BAD_MODEL = { "选择模型": 1, "管理模型": 1, "模型": 1, "模型管理": 1, "添加模型": 1,
+                    "model": 1, "models": 1, "select model": 1, "select a model": 1,
+                    "choose a model": 1, "manage models": 1, "add model": 1 };
+  function badModel(m) {
+    var t = String(m || "").replace(/[…\.\s]+$/, "").trim().toLowerCase();
+    return !t || !!BAD_MODEL[t];
+  }
   var HC = '[data-slot="hover-card-content"]';
   var ROW = "acc-ac-sec";
   var MIN = 10, MAX = 95;
@@ -45,7 +55,7 @@
   window.__accSet = function (p, h) {
     var v = norm(p, h); P = v[0]; H = v[1];
     paint();
-    var cm = currentModel() || { m: "", pr: "" };
+    var cm = currentModel() || lastModel || { m: "", pr: "" };
     send("/set?p=" + P + "&h=" + H + "&m=" + encodeURIComponent(cm.m) + "&pr=" + encodeURIComponent(cm.pr));
   };
   window.__accUpdate = function (p, h) {
@@ -54,11 +64,15 @@
     paint();
   };
   window.__accModel = function (name) {
+    if (badModel(name)) return;
     modelName = String(name || "").slice(0, 24);
     paint();
   };
   window.__accInit = function (p, h) {
-    var v = norm(p, h); P = v[0]; H = v[1];
+    /* 主进程每 15 秒会重放本脚本并调用 __accInit；重放时不能再用全局值覆盖
+       已经按当前模型解析好的滑钮值，否则每 15 秒跳一次。只有还没认出模型
+       （首次加载）时才采用传入的初始值。 */
+    if (!modelName) { var v = norm(p, h); P = v[0]; H = v[1]; }
     scan();
   };
 
@@ -319,10 +333,14 @@
     var parts = v.split(":"), m = parts.length ? parts[parts.length - 1].trim() : "", pr = "";
     if (parts.length >= 3) pr = parts[1].trim();
     else if (parts.length === 2) pr = parts[0].trim();
-    if (!m) {
+    if (badModel(m)) {
+      /* 属性缺失/变化中：只在 aria-label 看起来像真正的模型名时才回退采用。
+         「选择模型」「管理模型」等占位文字直接忽略，保留上一个已知模型。 */
       var t = lab.replace(/\s+(最高|高|中|低)$/, "").trim();
       var sl = t.split("/");
       m = (sl.length > 1 ? sl[sl.length - 1] : t).trim();
+      pr = "";
+      if (badModel(m)) return null;
     }
     return m ? { m: m.slice(0, 80), pr: pr.slice(0, 80) } : null;
   }
@@ -332,7 +350,7 @@
     if (!cm) return;
     var key = cm.pr + "/" + cm.m;
     if (!force && key === lastModelKey) return;
-    if (key !== lastModelKey) { lastModelKey = key; modelName = cm.m; paint(); }
+    if (key !== lastModelKey) { lastModelKey = key; modelName = cm.m; lastModel = cm; paint(); }
     send("/model?m=" + encodeURIComponent(cm.m) + "&pr=" + encodeURIComponent(cm.pr) +
          (force ? "&poll=1" : ""));
   }

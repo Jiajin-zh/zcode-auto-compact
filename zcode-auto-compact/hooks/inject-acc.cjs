@@ -21,6 +21,15 @@
     var n = Number(v);
     return (Number.isFinite(n) && n >= 10 && n <= 95) ? Math.floor(n) : dflt;
   }
+  /* 模型下拉打开时，渲染层拿到的 aria-label 会是「选择模型」「管理模型」等占位文字。
+     它们不是模型名，不能写入按模型阈值表，也不能拿来解析阈值。 */
+  var BAD_MODEL = { "选择模型": 1, "管理模型": 1, "模型": 1, "模型管理": 1, "添加模型": 1,
+                    "model": 1, "models": 1, "select model": 1, "select a model": 1,
+                    "choose a model": 1, "manage models": 1, "add model": 1 };
+  function badModel(m) {
+    var t = String(m || "").replace(/[…\.\s]+$/, "").trim().toLowerCase();
+    return !t || !!BAD_MODEL[t];
+  }
   function readRaw() {
     try {
       var raw = JSON.parse(fs.readFileSync(CFG, "utf8"));
@@ -35,6 +44,7 @@
     if (h < p) h = p;
     var table = raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
     var mid = String(m || "").toLowerCase().trim();
+    if (badModel(mid)) mid = "";
     var pid = String(pr || "").toLowerCase().trim();
     var full = pid + "/" + mid;
     var keys = Object.keys(table), hit = null, hitKey = null, i, k, kl, best = -1;
@@ -76,6 +86,7 @@
     var table = raw && raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
     var keys = Object.keys(table);
     var mid = String(m || "").toLowerCase().trim();
+    if (badModel(mid)) return "";
     var pid = String(pr || "").toLowerCase().trim();
     var full = pid + "/" + mid, i, kl;
     if (!mid) return "";
@@ -158,7 +169,10 @@
       var stat = fs.statSync(RENDERER);   // kill-switch：删掉渲染脚本即不再注入
       if (!stat.isFile()) return;
       var js = fs.readFileSync(RENDERER, "utf8");
-      var c = readConfig();
+      /* 重放脚本时带上该窗口当前模型解析出的值，而不是全局值：
+         否则每 15 秒重放一次就会把按模型的滑钮值打回全局值。 */
+      var wm = winModel[wc.id] || { m: "", pr: "" };
+      var c = resolveFor(readRaw(), wm.m, wm.pr);
       wc.executeJavaScript(js + "\n;window.__accInit&&window.__accInit(" + c.p + "," + c.h + ");")
         .catch(function () { });
     } catch (e) { }
@@ -180,11 +194,19 @@
           var p = u.searchParams.get("p"), h = u.searchParams.get("h");
           var m = u.searchParams.get("m") || "", pr = u.searchParams.get("pr") || "";
           if (u.pathname === "/set" && (p !== null || h !== null)) {
-            if (m || pr) winModel[wid] = { m: m, pr: pr, label: m };
+            /* 模型未知（下拉打开中）时沿用该窗口上一个真实模型，绝不落一个
+               「选择模型」键，也绝不在模型切换空窗期把值写到全局。 */
+            if (badModel(m)) {
+              var wm = winModel[wid] || { m: "", pr: "" };
+              m = wm.m; pr = wm.pr;
+            } else if (m || pr) {
+              winModel[wid] = { m: m, pr: pr, label: m };
+            }
             var v = writeConfig(p, h, m, pr);
             logEvent("set", { percent: v.p, hard: v.h, model: m, provider: pr, key: v.key });
             pushAll();
           } else if (u.pathname === "/model") {
+            if (badModel(m)) { cb({ cancel: true }); return; }   // 占位文字：保留上一个已知模型
             if (m || pr) winModel[wid] = { m: m, pr: pr, label: m };
             pushTo(wcOf(wid), winModel[wid]);
             if (!u.searchParams.get("poll")) logEvent("model", { model: m, provider: pr });
