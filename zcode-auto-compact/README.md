@@ -52,7 +52,7 @@ python hooks/autocompact.py self-update --force
 | `hardCompactPercent` | `40` | 全局硬阈值：任务中涨到该值后，下一个步边界必压（10–95，且不低于软阈值） |
 | `compactTiming` | `turn` | `turn`=轮次开始/任务结束用软阈值、任务中按检查点压、到硬阈值必压；`step`=每步都用软阈值（旧行为） |
 | `compactAtTurnEnd` | `true` | 任务正常结束时按软阈值补判（整段任务没遇到检查点时的兜底） |
-| `modelThresholds` | `{}` | 按模型覆盖，如 `{"glm-5.4":{"autoCompactPercent":30,"hardCompactPercent":40},"deepseek*":{"autoCompactPercent":20,"hardCompactPercent":25}}`；键支持 modelId / providerId/modelId / 前缀*，未命中用全局值 |
+| `modelThresholds` | `{}` | 按模型覆盖，如 `{"glm-5.4":{"autoCompactPercent":30,"hardCompactPercent":40},"deepseek*":{"autoCompactPercent":20,"hardCompactPercent":25},"account:bigmodel-individual-coding-plan/GLM-5.4":{"autoCompactPercent":50,"hardCompactPercent":60}}`；键支持 modelId / providerId/modelId / 前缀*，未命中用全局值。同一模型多供应商时用 `providerId/modelId` 分别设置，精确项优先；providerId 用原文，不要 URL 编码 |
 | `patchEnabled` | `true` | 引擎补丁开关（`restore-engine` 置 `false`） |
 | `asarInject` | `true` | 弹窗滑钮注入开关（`restore-asar` 置 `false`） |
 | `autoUpdate` | `true` | 新会话启动时自动检查并安装插件更新（经官方 CLI） |
@@ -61,7 +61,7 @@ python hooks/autocompact.py self-update --force
 
 - **第一次**打补丁/注入：需要完全退出并重开 ZCode（只关窗口不算，从托盘退出）。滑钮的主进程 loader 也只在启动时加载。
 - **之后改阈值**：弹窗两个滑钮或命令改完即热生效（运行中引擎按调用重读），全部会话通用。
-- **按模型**：1.3.1 起弹窗滑钮读写**当前会话模型**的值（标题行显示模型名，换模型即切换）；设置窗口里的两个滑钮是全局默认。1.3.0 及更早的滑钮只写全局。1.3.2 起会忽略模型下拉打开时的「选择模型」「管理模型」等占位文字，且主进程每 15 秒重放滑钮脚本时不再用全局值覆盖按模型值，换模型/打开下拉不再跳变（loader 侧修复需完全重启生效）。
+- **按模型**：1.3.1 起弹窗滑钮读写**当前会话模型**的值（标题行显示模型名，换模型即切换）；设置窗口里的两个滑钮是全局默认。1.3.0 及更早的滑钮只写全局。1.3.2 起会忽略模型下拉打开时的「选择模型」「管理模型」等占位文字，且主进程每 15 秒重放滑钮脚本时不再用全局值覆盖按模型值，换模型/打开下拉不再跳变（loader 侧修复需完全重启生效）。1.3.3 起按供应商区分：`providerId/modelId` 精确项优先于 `modelId`，弹窗与 loader 会把宿主 DOM 里 `%3A` 编码的 providerId 解码后再匹配（旧版 `account:...` 供应商的精确项会因此对不上）。
 - **ZCode 升级后**：引擎与 asar 会被换新。下个会话启动时插件自动重打补丁；若新版代码形状变了则拒绝乱改，设置窗口里会显示状态。
 
 ## 数据目录

@@ -5,7 +5,7 @@
  * 的引擎每次判定都会重读该值——即改即生效，全部会话生效。
  * 带版本守卫：主进程每 15 秒重放本脚本，版本号变化时先清掉旧实例再重装。 */
 (function () {
-  var VER = 18;
+  var VER = 19;
   if (window.__accVer === VER) return;
   if (window.__accCleanup) { try { window.__accCleanup(); } catch (e) { } }
   window.__accVer = VER;
@@ -19,6 +19,14 @@
   function badModel(m) {
     var t = String(m || "").replace(/[…\.\s]+$/, "").trim().toLowerCase();
     return !t || !!BAD_MODEL[t];
+  }
+  /* 宿主把 providerId 里的冒号编码成 %3A（data-model-current-value 形如
+     custom:account%3Abigmodel-individual-coding-plan:GLM-5.4），而配置里和引擎
+     用的都是原文 account:bigmodel-individual-coding-plan。这里解码后再匹配。 */
+  function dec(s) {
+    s = String(s || "");
+    if (s.indexOf("%") < 0) return s;
+    try { return decodeURIComponent(s); } catch (e) { return s; }
   }
   var HC = '[data-slot="hover-card-content"]';
   var ROW = "acc-ac-sec";
@@ -330,15 +338,15 @@
     var v = "", lab = "";
     try { v = String(el.getAttribute("data-model-current-value") || "").trim(); } catch (e) { }
     try { lab = String(el.getAttribute("aria-label") || "").trim(); } catch (e) { }
-    var parts = v.split(":"), m = parts.length ? parts[parts.length - 1].trim() : "", pr = "";
-    if (parts.length >= 3) pr = parts[1].trim();
-    else if (parts.length === 2) pr = parts[0].trim();
+    var parts = v.split(":"), m = parts.length ? dec(parts[parts.length - 1].trim()) : "", pr = "";
+    if (parts.length >= 3) pr = dec(parts[1].trim());
+    else if (parts.length === 2) pr = dec(parts[0].trim());
     if (badModel(m)) {
       /* 属性缺失/变化中：只在 aria-label 看起来像真正的模型名时才回退采用。
          「选择模型」「管理模型」等占位文字直接忽略，保留上一个已知模型。 */
       var t = lab.replace(/\s+(最高|高|中|低)$/, "").trim();
       var sl = t.split("/");
-      m = (sl.length > 1 ? sl[sl.length - 1] : t).trim();
+      m = dec((sl.length > 1 ? sl[sl.length - 1] : t).trim());
       pr = "";
       if (badModel(m)) return null;
     }

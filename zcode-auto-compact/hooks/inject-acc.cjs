@@ -30,6 +30,12 @@
     var t = String(m || "").replace(/[…\.\s]+$/, "").trim().toLowerCase();
     return !t || !!BAD_MODEL[t];
   }
+  /* 宿主 DOM 里的 providerId 可能带 %3A 编码，配置/引擎里是原文；统一解码后匹配。 */
+  function dec(s) {
+    s = String(s || "");
+    if (s.indexOf("%") < 0) return s;
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
   function readRaw() {
     try {
       var raw = JSON.parse(fs.readFileSync(CFG, "utf8"));
@@ -43,9 +49,9 @@
     var p = validPct(raw.autoCompactPercent, 30), h = validPct(raw.hardCompactPercent, 40);
     if (h < p) h = p;
     var table = raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
-    var mid = String(m || "").toLowerCase().trim();
+    var mid = dec(String(m || "")).toLowerCase().trim();
     if (badModel(mid)) mid = "";
-    var pid = String(pr || "").toLowerCase().trim();
+    var pid = dec(String(pr || "")).toLowerCase().trim();
     var full = pid + "/" + mid;
     var keys = Object.keys(table), hit = null, hitKey = null, i, k, kl, best = -1;
     if (mid) {
@@ -85,9 +91,9 @@
   function pickWriteKey(raw, m, pr) {
     var table = raw && raw.modelThresholds && typeof raw.modelThresholds === "object" ? raw.modelThresholds : {};
     var keys = Object.keys(table);
-    var mid = String(m || "").toLowerCase().trim();
+    var mid = dec(String(m || "")).toLowerCase().trim();
     if (badModel(mid)) return "";
-    var pid = String(pr || "").toLowerCase().trim();
+    var pid = dec(String(pr || "")).toLowerCase().trim();
     var full = pid + "/" + mid, i, kl;
     if (!mid) return "";
     if (pid) {
@@ -100,7 +106,7 @@
       kl = String(keys[i]).toLowerCase();
       if (kl === mid) return keys[i];
     }
-    return String(m).trim().slice(0, 80);
+    return dec(String(m)).trim().slice(0, 80);
   }
   function applySet(raw, p, h, m, pr) {
     raw = raw && typeof raw === "object" ? raw : {};
@@ -192,7 +198,7 @@
           try { u = new URL(details.url); } catch (e) { return cb({ cancel: true }); }
           var wid = details.webContentsId;
           var p = u.searchParams.get("p"), h = u.searchParams.get("h");
-          var m = u.searchParams.get("m") || "", pr = u.searchParams.get("pr") || "";
+          var m = dec(u.searchParams.get("m") || ""), pr = dec(u.searchParams.get("pr") || "");
           if (u.pathname === "/set" && (p !== null || h !== null)) {
             /* 模型未知（下拉打开中）时沿用该窗口上一个真实模型，绝不落一个
                「选择模型」键，也绝不在模型切换空窗期把值写到全局。 */

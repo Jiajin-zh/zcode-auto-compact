@@ -55,7 +55,7 @@ def engine_text(info):
     return "引擎补丁：找不到 ZCode 引擎文件", WARN
 
 
-def model_manager(parent, on_change):
+def model_manager(parent, on_change, usage=None):
     """按模型覆盖阈值的小窗口。匹配串：modelId / providerId/modelId / 前缀*（忽略大小写）。"""
     cfg = cc.load_config()
     table = dict(cfg.get("modelThresholds") or {})
@@ -65,10 +65,11 @@ def model_manager(parent, on_change):
     win.resizable(False, False)
     body = tk.Frame(win, bg=BG, padx=18, pady=14)
     body.pack(fill="both", expand=True)
-    tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 8), justify="left", wraplength=430,
+    tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 8), justify="left", wraplength=470,
              text="弹窗滑钮会按当前模型自动建 modelId 精确项；这里可管理 provider/model 或前缀*。"
                   "匹配顺序：provider/model 精确 → modelId 精确 → 前缀 *（如 glm-5.*）→ 全局。"
-                  "只填一项时，另一项沿用全局值。"
+                  "同一个模型挂在多个供应商时，用 provider/model 分别设不同区间；"
+                  "providerId 用原样（如 account:bigmodel-individual-coding-plan），不要 URL 编码。"
              ).pack(anchor="w", pady=(0, 8))
     lb = tk.Listbox(body, height=6, font=(FONT, 9), bg=CARD, fg=FG, activestyle="none",
                     highlightthickness=1, highlightbackground="#dee0e3")
@@ -89,6 +90,10 @@ def model_manager(parent, on_change):
     tk.Label(f, bg=BG, fg=FG, font=(FONT, 9), text="模型").grid(row=0, column=0, sticky="w")
     tk.Entry(f, textvariable=key_var, width=30, font=(FONT, 9)).grid(
         row=0, column=1, columnspan=3, sticky="we", padx=(6, 0))
+    if usage and len(usage) >= 3 and usage[1]:
+        def fill_current():
+            key_var.set("{}/{}".format(usage[2], usage[1]) if usage[2] else str(usage[1]))
+        ttk.Button(f, text="当前模型", command=fill_current).grid(row=0, column=4, padx=(6, 0))
     tk.Label(f, bg=BG, fg=FG, font=(FONT, 9), text="软%").grid(row=1, column=0, sticky="w", pady=(6, 0))
     tk.Entry(f, textvariable=s_var, width=7, font=(FONT, 9)).grid(
         row=1, column=1, sticky="w", padx=(6, 12), pady=(6, 0))
@@ -242,7 +247,7 @@ def build(root, cfg, usage, runinfo):
         mm_lab.config(text="已覆盖 {} 个模型（未覆盖的用上面的全局值）"
                            .format(len(cc.load_config().get("modelThresholds") or {})))
 
-    ttk.Button(f3, text="管理…", command=lambda: model_manager(root, mm_refresh)).pack(side="right")
+    ttk.Button(f3, text="管理…", command=lambda: model_manager(root, mm_refresh, usage)).pack(side="right")
     mm_refresh()
 
     tk.Label(form, bg=BG, fg=FG, font=(FONT, 10), text="任务结束自动压缩"
