@@ -29,7 +29,7 @@
    - 模型配置构造器 FCe：补 `modelId`/`providerId`，按模型匹配才能生效。
 
    四处都每次调用重读 `~/.zcode/zcode-auto-compact/config.json`——这就是热生效与全局生效的来源。
-2. **弹窗滑钮注入**：`app.asar` 主入口**尾部追加一行** dynamic import（141 字节，其余 31963 个文件逐字节不变），加载 `~/.zcode/zcode-auto-compact/inject-acc.cjs`。它只做三件事：把滑钮脚本注入窗口、经主进程读写配置、记日志。滑钮出现在上下文容量弹窗（`!w-80` 卡片）顶部。
+2. **弹窗滑钮注入**：`app.asar` 主入口**尾部追加一行** dynamic import（139 字节，其余 31963 个文件逐字节不变），加载 `~/.zcode/zcode-auto-compact/inject-acc.cjs`。它只做三件事：把滑钮脚本注入窗口、经主进程读写配置、记日志。滑钮出现在上下文容量弹窗（`!w-80` 卡片）顶部。
 
 两处改动都有：原样形状校验（不符即拒绝改动，不乱碰）、完整备份、哈希校验的精确还原、ZCode 升级后 SessionStart 自动重打。app.asar 在运行中被锁定时走「待收尾」：后台 waiter 等你完全退出 ZCode 后自动换入（重开生效）。
 
@@ -82,7 +82,7 @@ python hooks/autocompact.py self-update --force
 
 ## 分发给他人
 
-**前提**（接收方）：ZCode 桌面版 + Python 3.8+（Windows 用官方安装包即含 tkinter；`python3` / `python` / `py -3` 任一可用）。已在 Windows 11 + ZCode 3.19.1 验证；4.0.0 需 1.0.1 及以上（4.0.0 的引擎里出现了 `$` 开头的压缩名字，1.0.0 会把它判成形状不符而拒绝改动），4.0.0 上的引擎补丁已验证。4.1.2 需 1.1.0 及以上（shouldAutoCompact 的压缩名从 `rPt` 改为 `UPt`，旧锚点会拒绝改动）。其它 ZCode 版本若目标代码形状不符，插件会拒绝改动并在设置里显示状态，不会乱改。
+**前提**（接收方）：ZCode 桌面版 + Python 3.8+（Windows 用官方安装包即含 tkinter；`python3` / `python` / `py -3` 任一可用）。已在 Windows 11 + ZCode 3.19.1 验证；4.0.0 需 1.0.1 及以上（4.0.0 的引擎里出现了 `$` 开头的压缩名字，1.0.0 会把它判成形状不符而拒绝改动），4.0.0 上的引擎补丁已验证。4.1.2 需 1.1.0 及以上（shouldAutoCompact 的压缩名从 `rPt` 改为 `UPt`，旧锚点会拒绝改动）。4.2.1 已验证兼容（1.3.4 起）：引擎四处补丁、上下文弹窗（`!w-80` / `div.space-y-3` / `data-slot="progress"`）与模型按钮值（`chat-model-select-trigger` / `data-model-current-value`，`custom:<编码 provider>:<编码 model>`）锚点均与 4.2.0 一致。其它 ZCode 版本若目标代码形状不符，插件会拒绝改动并在设置里显示状态，不会乱改。
 
 **方式 A：zip 包（本地市场）**
 
